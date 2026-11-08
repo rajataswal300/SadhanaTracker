@@ -2,6 +2,10 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +24,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -39,6 +45,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,9 +75,12 @@ fun ReadingSection(
     onStopReading: (Long) -> Unit,
     onDeleteSession: (Long) -> Unit,
     isCurrentDay: Boolean = true,
-    onOpenReorder: (() -> Unit)? = null
+    onOpenReorder: (() -> Unit)? = null,
+    onTagSessionBook: (sessionId: Long, book: BookEntity?) -> Unit = { _, _ -> },
+    onAddNewBookAndTag: (sessionId: Long, title: String) -> Unit = { _, _ -> }
 ) {
     val haptics = rememberSadhanaHaptics()
+    var sessionToTag by remember { mutableStateOf<ActivitySession?>(null) }
     val readingSessions = sessions.filter { it.activityType == "READING" }
     val totalReadingMinutes = readingSessions.sumOf { it.durationMinutes }
 
@@ -76,11 +89,9 @@ fun ReadingSection(
             .fillMaxWidth()
             .testTag("reading_section_card"),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = sectionCardBorder(),
+        colors = sectionCardColors(),
+        elevation = sectionCardElevation()
     ) {
         Column(
             modifier = Modifier
@@ -222,11 +233,14 @@ fun ReadingSection(
                         val isSelected = selectedBookForSession?.id == readingBook.id
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            ),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isAppInDarkTheme()) 0.4f else 0.7f),
+                            border = if (isSelected) {
+                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                            } else if (isAppInDarkTheme()) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            } else {
+                                BorderStroke(1.dp, Color(0xFFE8DFD8))
+                            },
                             modifier = Modifier
                                 .clickable {
                                     haptics.buttonClick()
@@ -441,25 +455,77 @@ fun ReadingSection(
                                 )
                             }
                             if (!bookTitle.isNullOrBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 18.dp, top = 2.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .padding(start = 18.dp, top = 3.dp)
+                                        .clickable {
+                                            haptics.buttonClick()
+                                            sessionToTag = session
+                                        }
+                                        .testTag("session_book_tag_${session.id}")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MenuBook,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = bookTitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MenuBook,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = bookTitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Change book tag",
+                                            modifier = Modifier.size(11.dp),
+                                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .padding(start = 18.dp, top = 3.dp)
+                                        .clickable {
+                                            haptics.buttonClick()
+                                            sessionToTag = session
+                                        }
+                                        .testTag("tag_session_book_button_${session.id}")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.BookmarkAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "+ Tag Book",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -489,5 +555,21 @@ fun ReadingSection(
                 }
             }
         }
+    }
+
+    sessionToTag?.let { session ->
+        TagSessionBookDialog(
+            session = session,
+            books = books,
+            onTagBook = { book ->
+                onTagSessionBook(session.id, book)
+                sessionToTag = null
+            },
+            onAddNewBookAndTag = { title ->
+                onAddNewBookAndTag(session.id, title)
+                sessionToTag = null
+            },
+            onDismiss = { sessionToTag = null }
+        )
     }
 }

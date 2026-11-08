@@ -2,6 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
@@ -34,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -48,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,7 +86,10 @@ fun DailyTrackerScreen(
     sessions: List<ActivitySession>,
     activeSessions: List<ActivitySession>,
     dailySummary: DailySummary?,
-    checklistEntries: List<ChecklistEntry>
+    checklistEntries: List<ChecklistEntry>,
+    onOpenRetroactiveSleep: ((String) -> Unit)? = null,
+    onOpenAwarenessSettings: (() -> Unit)? = null,
+    onOpenAccountSheet: (() -> Unit)? = null
 ) {
     var showShareDialog by remember { mutableStateOf(false) }
     var showReorderSheet by remember { mutableStateOf(false) }
@@ -88,6 +99,7 @@ fun DailyTrackerScreen(
     val historySheetState = rememberModalBottomSheetState()
     val bookLibrarySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val sectionOrder by viewModel.sectionOrder.collectAsStateWithLifecycle()
     val allSummariesWithNotes by viewModel.allSummariesWithNotes.collectAsStateWithLifecycle()
     val carryForwardCandidate by viewModel.latestPreviousNotesCandidate.collectAsStateWithLifecycle()
@@ -124,11 +136,9 @@ fun DailyTrackerScreen(
                     .fillMaxWidth()
                     .testTag("date_selector_card"),
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                border = sectionCardBorder(),
+                colors = sectionCardColors(),
+                elevation = sectionCardElevation()
             ) {
                 Row(
                     modifier = Modifier
@@ -201,6 +211,87 @@ fun DailyTrackerScreen(
             }
         }
 
+        // Real-Time Cloud Sync Status Pill / Guest Mode Banner
+        item {
+            if (currentUser == null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAccountSheet?.invoke() }
+                        .testTag("cloud_sync_guest_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cloud Sync is Disconnected",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "Sign in to sync your sadhana and books across all your Android devices in real-time.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sign In",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAccountSheet?.invoke() }
+                        .testTag("cloud_sync_active_pill"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF2E7D32).copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDone,
+                            contentDescription = null,
+                            tint = Color(0xFF2E7D32),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Real-Time Sync Active (${currentUser?.displayName ?: currentUser?.email ?: "Signed In"})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF2E7D32),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         if (isToday) {
             // Active Session Pulsing Live Banner
             if (activeSessions.isNotEmpty()) {
@@ -241,7 +332,8 @@ fun DailyTrackerScreen(
                             onUpdateTimes = { bed, wake -> viewModel.updateBedAndWakeTimes(bed, wake) },
                             onDeleteSession = { id -> viewModel.deleteSession(id) },
                             isCurrentDay = true,
-                            onOpenReorder = { showReorderSheet = true }
+                            onOpenReorder = { showReorderSheet = true },
+                            onOpenRetroactiveSleep = onOpenRetroactiveSleep?.let { cb -> { cb(selectedDateKey) } }
                         )
                         SectionType.READING -> ReadingSection(
                             sessions = sessions,
@@ -258,7 +350,9 @@ fun DailyTrackerScreen(
                             onStopReading = { id -> viewModel.stopSession(id) },
                             onDeleteSession = { id -> viewModel.deleteSession(id) },
                             isCurrentDay = true,
-                            onOpenReorder = { showReorderSheet = true }
+                            onOpenReorder = { showReorderSheet = true },
+                            onTagSessionBook = { sessionId, book -> viewModel.updateSessionBook(sessionId, book) },
+                            onAddNewBookAndTag = { sessionId, title -> viewModel.addBookAndTagSession(sessionId, title) }
                         )
                         SectionType.LECTURE -> LectureSection(
                             lectureWatched = dailySummary?.prabhupadaLectureWatched ?: false,
@@ -287,7 +381,11 @@ fun DailyTrackerScreen(
                                 .clickable { showShareDialog = true }
                                 .testTag("share_daily_card"),
                             shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                            border = if (isAppInDarkTheme()) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                            } else {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                            },
                             colors = CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                             )
@@ -361,6 +459,17 @@ fun DailyTrackerScreen(
                 }
             }
         } else {
+            // Active Session Banner safeguard if session is running
+            if (activeSessions.isNotEmpty()) {
+                item {
+                    ActiveSessionBanner(
+                        activeSessions = activeSessions,
+                        currentTickerTime = currentTickerTime,
+                        onStopSession = { sessionId -> viewModel.stopSession(sessionId) }
+                    )
+                }
+            }
+
             // Dedicated Past Day Summary Dashboard
             item {
                 PastDaySummaryView(
@@ -375,7 +484,11 @@ fun DailyTrackerScreen(
                     onToggleMayaAttack = { attacked -> viewModel.toggleMayaAttack(attacked) },
                     onUpdateTimes = { bed, wake -> viewModel.updateBedAndWakeTimes(bed, wake) },
                     onToggleChecklistItem = { itemId, isCompleted -> viewModel.toggleChecklistItem(itemId, isCompleted) },
-                    onUpdateNotes = { notes -> viewModel.updateDailyNotes(notes, selectedDateKey) }
+                    onUpdateNotes = { notes -> viewModel.updateDailyNotes(notes, selectedDateKey) },
+                    onOpenRetroactiveSleep = onOpenRetroactiveSleep?.let { cb -> { cb(selectedDateKey) } },
+                    books = books,
+                    onTagSessionBook = { sessionId, book -> viewModel.updateSessionBook(sessionId, book) },
+                    onAddNewBookAndTag = { sessionId, title -> viewModel.addBookAndTagSession(sessionId, title) }
                 )
             }
         }

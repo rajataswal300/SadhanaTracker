@@ -5,6 +5,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,11 +56,9 @@ fun LectureSection(
             .fillMaxWidth()
             .testTag("lecture_section_card"),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = sectionCardBorder(),
+        colors = sectionCardColors(),
+        elevation = sectionCardElevation()
     ) {
         Column(
             modifier = Modifier

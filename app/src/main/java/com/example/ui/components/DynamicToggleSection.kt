@@ -3,6 +3,10 @@ package com.example.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,11 +80,9 @@ fun DynamicToggleSection(
             .fillMaxWidth()
             .testTag("dynamic_toggles_card"),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = sectionCardBorder(),
+        colors = sectionCardColors(),
+        elevation = sectionCardElevation()
     ) {
         Column(
             modifier = Modifier
@@ -182,12 +184,21 @@ fun DynamicToggleSection(
                                 .fillMaxWidth()
                                 .testTag("toggle_card_${item.id}"),
                             shape = RoundedCornerShape(14.dp),
-                            border = if (isChecked) BorderStroke(1.5.dp, Color(0xFF2E7D32))
-                            else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            border = if (isAppInDarkTheme()) {
+                                if (isChecked) BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.7f))
+                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            } else {
+                                if (isChecked) BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.45f))
+                                else BorderStroke(1.dp, Color(0xFFE8DFD8))
+                            },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isChecked) MaterialTheme.colorScheme.surface
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            )
+                                containerColor = if (isChecked) {
+                                    Color(0xFF2E7D32).copy(alpha = if (isAppInDarkTheme()) 0.2f else 0.08f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isAppInDarkTheme()) 0.35f else 0.5f)
+                                }
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                         ) {
                             Row(
                                 modifier = Modifier

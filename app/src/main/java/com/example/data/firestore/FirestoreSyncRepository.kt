@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 enum class SyncStatus {
@@ -36,34 +37,37 @@ class FirestoreSyncRepository(
 ) {
     private val tag = "FirestoreSync"
 
-    private val firestore: FirebaseFirestore? by lazy {
-        try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context)
-            }
-            val dbId = try {
-                val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
-                if (resId != 0) context.getString(resId) else null
+    val firestore: FirebaseFirestore?
+        get() {
+            return try {
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context)
+                }
+                val dbId = try {
+                    context.getString(com.example.R.string.firestore_database_id)
+                } catch (e: Exception) {
+                    null
+                }
+                val app = FirebaseApp.getInstance()
+                if (!dbId.isNullOrEmpty() && dbId != "(default)") {
+                    FirebaseFirestore.getInstance(app, dbId)
+                } else {
+                    FirebaseFirestore.getInstance(app)
+                }
             } catch (e: Exception) {
+                Log.e(tag, "Failed to initialize FirebaseFirestore", e)
                 null
             }
-            val app = FirebaseApp.getInstance()
-            if (!dbId.isNullOrEmpty() && dbId != "(default)") {
-                FirebaseFirestore.getInstance(app, dbId)
-            } else {
-                FirebaseFirestore.getInstance(app)
-            }
-        } catch (e: Exception) {
-            Log.e(tag, "Failed to initialize FirebaseFirestore", e)
-            null
         }
-    }
 
     private val _syncStatus = MutableStateFlow(SyncStatus.IDLE)
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
 
     private val _lastSyncTimeMillis = MutableStateFlow<Long?>(null)
     val lastSyncTimeMillis: StateFlow<Long?> = _lastSyncTimeMillis.asStateFlow()
+
+    private val _cloudSelectedTimerBook = MutableStateFlow<Pair<Long?, String?>?>(null)
+    val cloudSelectedTimerBook: StateFlow<Pair<Long?, String?>?> = _cloudSelectedTimerBook.asStateFlow()
 
     private val activeListeners = mutableListOf<ListenerRegistration>()
     private var activeUserId: String? = null
@@ -101,6 +105,7 @@ class FirestoreSyncRepository(
         activeListeners.clear()
         activeUserId = null
         _syncStatus.value = SyncStatus.IDLE
+        _cloudSelectedTimerBook.value = null
     }
 
     private suspend fun uploadLocalDataToCloud(userId: String) = withContext(Dispatchers.IO) {
@@ -145,20 +150,50 @@ class FirestoreSyncRepository(
                     .set(data, SetOptions.merge())
             }
 
-            // Upload books
-            val books = bookDao.getAllBooksOnce()
-            for (book in books) {
-                val data = hashMapOf(
-                    "id" to book.id,
-                    "title" to book.title,
-                    "status" to book.status.name,
-                    "completionCount" to book.completionCount,
-                    "createdAtMillis" to book.createdAtMillis,
-                    "lastReadTimestamp" to book.lastReadTimestamp
-                )
-                userDoc.collection("books")
-                    .document(book.id.toString())
-                    .set(data, SetOptions.merge())
+            // Sync books: if cloud already has books for this user, pull them into local Room instead of overwriting!
+            val remoteBooksSnap = userDoc.collection("books").get().await()
+            if (!remoteBooksSnap.isEmpty) {
+                val remoteBooks = remoteBooksSnap.documents.mapNotNull { doc ->
+                    try {
+                        val id = doc.getLong("id") ?: doc.id.toLongOrNull() ?: return@mapNotNull null
+                        val title = doc.getString("title") ?: return@mapNotNull null
+                        val statusStr = doc.getString("status") ?: "NOT_READ"
+                        val status = try {
+                            BookStatus.valueOf(statusStr)
+                        } catch (e: Exception) {
+                            BookStatus.NOT_READ
+                        }
+                        BookEntity(
+                            id = id,
+                            title = title,
+                            status = status,
+                            completionCount = (doc.getLong("completionCount") ?: 0L).toInt(),
+                            createdAtMillis = doc.getLong("createdAtMillis") ?: System.currentTimeMillis(),
+                            lastReadTimestamp = doc.getLong("lastReadTimestamp")
+                        )
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (remoteBooks.isNotEmpty()) {
+                    bookDao.upsertBooks(remoteBooks)
+                }
+            } else {
+                // Cloud has no books yet: upload local books
+                val books = bookDao.getAllBooksOnce()
+                for (book in books) {
+                    val data = hashMapOf(
+                        "id" to book.id,
+                        "title" to book.title,
+                        "status" to book.status.name,
+                        "completionCount" to book.completionCount,
+                        "createdAtMillis" to book.createdAtMillis,
+                        "lastReadTimestamp" to book.lastReadTimestamp
+                    )
+                    userDoc.collection("books")
+                        .document(book.id.toString())
+                        .set(data, SetOptions.merge())
+                }
             }
 
             // Upload checklist items
@@ -187,6 +222,18 @@ class FirestoreSyncRepository(
                 userDoc.collection("checklist_completions")
                     .document(docKey)
                     .set(data, SetOptions.merge())
+            }
+
+            // Initial fetch of active timer book selection
+            try {
+                val timerSnap = userDoc.collection("preferences").document("timer_selection").get().await()
+                if (timerSnap.exists()) {
+                    val bookId = timerSnap.getLong("selectedBookId")
+                    val bookTitle = timerSnap.getString("selectedBookTitle")
+                    _cloudSelectedTimerBook.value = Pair(bookId, bookTitle)
+                }
+            } catch (e: Exception) {
+                Log.w(tag, "Initial timer selection fetch error", e)
             }
         } catch (e: Exception) {
             Log.e(tag, "Failed to upload local data to cloud", e)
@@ -303,7 +350,16 @@ class FirestoreSyncRepository(
                             }
                         }
                         if (list.isNotEmpty()) {
-                            bookDao.upsertBooks(list)
+                            val existingBooks = bookDao.getAllBooksOnce()
+                            val resolvedList = list.map { remoteBook ->
+                                val localMatch = existingBooks.find { it.title.equals(remoteBook.title, ignoreCase = true) }
+                                if (localMatch != null) {
+                                    remoteBook.copy(id = localMatch.id)
+                                } else {
+                                    remoteBook
+                                }
+                            }
+                            bookDao.upsertBooks(resolvedList)
                         }
                         _syncStatus.value = SyncStatus.SYNCED
                         _lastSyncTimeMillis.value = System.currentTimeMillis()
@@ -376,6 +432,23 @@ class FirestoreSyncRepository(
                 }
             }
         activeListeners.add(completionSub)
+
+        // 6. Timer Selection Preference listener
+        val timerPrefSub = userDoc.collection("preferences").document("timer_selection")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w(tag, "Timer pref listen error", error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null && snapshot.exists()) {
+                    val bookId = snapshot.getLong("selectedBookId")
+                    val bookTitle = snapshot.getString("selectedBookTitle")
+                    _cloudSelectedTimerBook.value = Pair(bookId, bookTitle)
+                } else {
+                    _cloudSelectedTimerBook.value = null
+                }
+            }
+        activeListeners.add(timerPrefSub)
     }
 
     // Direct write helpers to immediately mirror local changes to Firestore
@@ -481,6 +554,19 @@ class FirestoreSyncRepository(
         firestore?.collection("users")?.document(uid)
             ?.collection("checklist_completions")
             ?.document(docKey)
+            ?.set(data, SetOptions.merge())
+    }
+
+    fun syncSelectedTimerBook(bookId: Long?, bookTitle: String?) {
+        val uid = activeUserId ?: return
+        val data = hashMapOf(
+            "selectedBookId" to bookId,
+            "selectedBookTitle" to bookTitle,
+            "updatedAtMillis" to System.currentTimeMillis()
+        )
+        firestore?.collection("users")?.document(uid)
+            ?.collection("preferences")
+            ?.document("timer_selection")
             ?.set(data, SetOptions.merge())
     }
 

@@ -10,12 +10,14 @@ import com.example.data.model.BookStatus
 import com.example.data.model.DailySummary
 import com.example.data.repository.TrackerRepository
 import com.example.ui.components.TimerHelpers
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -237,6 +239,35 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `navigating to previous day persists and does not revert to today`() {
+        val vm = com.example.ui.viewmodel.DailyTrackerViewModel(repository)
+        val today = vm.selectedDateKey.value
+
+        // Navigate to previous day
+        vm.navigateDate(-1)
+        val yesterday = vm.selectedDateKey.value
+        assertTrue(today != yesterday)
+        assertFalse(vm.isToday())
+
+        // Simulate resume without active sleep during the day
+        vm.checkAndRefreshDateOnResume()
+        assertEquals("Selected date must remain yesterday", yesterday, vm.selectedDateKey.value)
+        assertFalse(vm.isToday())
+
+        // Can navigate back another day
+        vm.navigateDate(-1)
+        val dayBeforeYesterday = vm.selectedDateKey.value
+        assertTrue(yesterday != dayBeforeYesterday)
+        assertEquals(dayBeforeYesterday, vm.selectedDateKey.value)
+
+        // Explicitly jumping to today returns to today
+        vm.jumpToToday()
+        assertEquals(today, vm.selectedDateKey.value)
+        assertTrue(vm.isToday())
+    }
+
+
+    @Test
     fun `dynamic custom toggle title editing and daily isolation`() = runBlocking {
         repository.seedDefaultChecklistItemsIfEmpty()
         val items = repository.observeChecklistItems().first()
@@ -408,5 +439,111 @@ class ExampleRobolectricTest {
         val scenario = androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java)
         assertNotNull(scenario)
         scenario.close()
+    }
+
+    @Test
+    fun `seedDefaultBooksIfEmpty seeds all books with NOT_READ status`() = runBlocking {
+        repository.seedDefaultBooksIfEmpty()
+        val books = repository.observeAllBooks().first()
+        val gita = books.find { it.title.contains("Bhagavad Gita", ignoreCase = true) }
+        assertNotNull(gita)
+        assertEquals(BookStatus.NOT_READ, gita!!.status)
+    }
+
+    @Test
+    fun `google sheets apps script template preserves manual formatting and performs in-place updates`() {
+        val script = com.example.data.sheets.GoogleSheetsSyncService.APPS_SCRIPT_TEMPLATE
+        assertTrue(script.contains("FORMAT-PRESERVING & IN-PLACE SYNC"))
+        assertFalse("Template must not clear the entire data sheet", script.contains("dataSheet.clear()"))
+        assertFalse("Template must not clear notes sheet", script.contains("notesSheet.clear()"))
+        assertFalse("Template must not clear book sheet", script.contains("bookSheet.clear()"))
+        assertTrue("Template must index date to row for in place updates", script.contains("dateToRowMap"))
+    }
+
+    @Test
+    fun `checkAndRefreshDateOnResume auto-advances to today after overnight sleep or resume`() = runBlocking {
+        val vm = com.example.ui.viewmodel.DailyTrackerViewModel(repository)
+        val today = vm.selectedDateKey.value
+
+        // Simulate going to bed yesterday
+        vm.navigateDate(-1)
+        val yesterday = vm.selectedDateKey.value
+        assertTrue(today != yesterday)
+
+        // User starts night sleep before bed
+        val sessionId = repository.startSession("SLEEP", "NIGHT_SLEEP", yesterday)
+        val active = repository.observeActiveSessions().first()
+        assertTrue(active.isNotEmpty())
+
+        // Next morning: user unlocks phone and app resumes
+        vm.checkAndRefreshDateOnResume()
+        assertEquals("Should automatically advance to today on morning resume", today, vm.selectedDateKey.value)
+        assertTrue(vm.isToday())
+
+        // Stopping the session also preserves today
+        vm.stopSession(sessionId)
+        assertEquals(today, vm.selectedDateKey.value)
+    }
+
+    @Test
+    fun `tagged book for timer persists and is restored across ViewModel recreation`() = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val layoutPrefs = com.example.data.prefs.LayoutPreferences(appContext)
+        val bookId = repository.addBook("Nectar of Devotion")
+        val allBooks = repository.observeAllBooks().first()
+        val book = allBooks.find { it.id == bookId }
+        assertNotNull(book)
+
+        // Select book in first ViewModel session
+        val vm1 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, layoutPrefs)
+        vm1.selectBookForSession(book)
+        assertEquals(bookId, vm1.selectedBookForSession.value?.id)
+
+        // Simulate app restart by creating a new ViewModel with the same preferences
+        val vm2 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, layoutPrefs)
+        val restoredBook = vm2.restoreSelectedBook()
+        assertNotNull(restoredBook)
+        assertEquals("Selected book must persist across app restart", bookId, restoredBook?.id)
+        assertEquals("Nectar of Devotion", restoredBook?.title)
+        assertEquals(bookId, vm2.selectedBookForSession.value?.id)
+    }
+
+    @Test
+    fun `reading session can be tagged with book after stopping`() = runBlocking {
+        val dateKey = "2026-11-07"
+        val bookId = repository.addBook("Sri Caitanya Caritamrta")
+        val allBooks = repository.observeAllBooks().first()
+        val book = allBooks.find { it.id == bookId }
+        assertNotNull(book)
+
+        // User starts reading session WITHOUT tagging a book
+        val sessionId = repository.startSession(
+            activityType = "READING",
+            subType = "READING",
+            dateKey = dateKey,
+            bookId = null,
+            bookTitle = null
+        )
+
+        // User finishes session
+        repository.stopSession(sessionId)
+        var session = repository.observeSessionsForDate(dateKey).first().find { it.id == sessionId }
+        assertNotNull(session)
+        assertNull("Session should initially be untagged", session?.bookId)
+        assertNull("Session title should be null", session?.bookTitle)
+
+        // User tags book after stopping
+        repository.updateSessionBook(sessionId, bookId, book!!.title)
+        session = repository.observeSessionsForDate(dateKey).first().find { it.id == sessionId }
+        assertNotNull(session)
+        assertEquals(bookId, session?.bookId)
+        assertEquals("Sri Caitanya Caritamrta", session?.bookTitle)
+
+        // User can also untag or change
+        repository.updateSessionBook(sessionId, null, null)
+        session = repository.observeSessionsForDate(dateKey).first().find { it.id == sessionId }
+        assertNotNull(session)
+        assertNull("Session should be untagged", session?.bookId)
+        assertNull("Session title should be untagged", session?.bookTitle)
     }
 }

@@ -162,6 +162,24 @@ class TrackerRepository(
         }
     }
 
+    suspend fun updateSessionBook(sessionId: Long, bookId: Long?, bookTitle: String?) {
+        val session = dao.getSessionById(sessionId) ?: return
+        val updated = session.copy(
+            bookId = bookId,
+            bookTitle = bookTitle
+        )
+        dao.updateSession(updated)
+        firestoreSync?.syncSessionToCloud(updated)
+
+        if (bookId != null) {
+            val book = bookDao.getBookById(bookId)
+            if (book != null && book.status == BookStatus.NOT_READ) {
+                bookDao.updateBookStatus(bookId, BookStatus.READING, System.currentTimeMillis())
+                bookDao.getBookById(bookId)?.let { firestoreSync?.syncBookToCloud(it) }
+            }
+        }
+    }
+
     suspend fun setLectureWatched(dateKey: String, watched: Boolean) {
         val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
         val updatedSummary = existing.copy(
@@ -191,6 +209,37 @@ class TrackerRepository(
         )
         dao.upsertDailySummary(updatedSummary)
         firestoreSync?.syncSummaryToCloud(updatedSummary)
+    }
+
+    suspend fun recordRetroactiveSleep(
+        dateKey: String,
+        bedTime: String,
+        wakeTime: String,
+        durationMinutes: Long,
+        startMillis: Long,
+        endMillis: Long
+    ): Long {
+        val session = ActivitySession(
+            dateKey = dateKey,
+            activityType = "SLEEP",
+            subType = "NIGHT_SLEEP",
+            startTimeMillis = startMillis,
+            endTimeMillis = endMillis,
+            durationMinutes = durationMinutes
+        )
+        val id = dao.insertSession(session)
+        val inserted = session.copy(id = id)
+        firestoreSync?.syncSessionToCloud(inserted)
+
+        val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
+        val updatedSummary = existing.copy(
+            bedTimePreviousNight = bedTime,
+            wakeUpTime = wakeTime,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        dao.upsertDailySummary(updatedSummary)
+        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        return id
     }
 
     suspend fun deleteSession(sessionId: Long) {
@@ -231,14 +280,13 @@ class TrackerRepository(
         val count = bookDao.getBooksCount()
         if (count == 0) {
             val defaultBooks = listOf(
-                BookEntity(title = "Bhagavad Gita As It Is", status = BookStatus.READING),
+                BookEntity(title = "Bhagavad Gita As It Is", status = BookStatus.NOT_READ),
                 BookEntity(title = "Srimad Bhagavatam - Canto 1", status = BookStatus.NOT_READ),
                 BookEntity(title = "The Science of Self-Realization", status = BookStatus.NOT_READ),
                 BookEntity(title = "Nectar of Devotion", status = BookStatus.NOT_READ)
             )
             for (b in defaultBooks) {
-                val id = bookDao.insertBook(b)
-                firestoreSync?.syncBookToCloud(b.copy(id = id))
+                bookDao.insertBook(b)
             }
         }
     }
@@ -289,6 +337,8 @@ class TrackerRepository(
         bookDao.incrementCompletionCount(id, System.currentTimeMillis())
         bookDao.getBookById(id)?.let { firestoreSync?.syncBookToCloud(it) }
     }
+
+    suspend fun getBookById(id: Long): BookEntity? = bookDao.getBookById(id)
 
     suspend fun deleteBook(id: Long) {
         bookDao.deleteBookById(id)

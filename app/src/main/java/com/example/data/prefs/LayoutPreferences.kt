@@ -10,6 +10,20 @@ class LayoutPreferences(context: Context) {
 
     companion object {
         private const val KEY_SECTION_ORDER = "key_section_order"
+        private const val KEY_SELECTED_BOOK_ID = "key_selected_book_id"
+    }
+
+    fun getSelectedBookId(): Long? {
+        val id = prefs.getLong(KEY_SELECTED_BOOK_ID, -1L)
+        return if (id != -1L) id else null
+    }
+
+    fun saveSelectedBookId(bookId: Long?) {
+        if (bookId != null && bookId > 0) {
+            prefs.edit().putLong(KEY_SELECTED_BOOK_ID, bookId).apply()
+        } else {
+            prefs.edit().remove(KEY_SELECTED_BOOK_ID).apply()
+        }
     }
 
     fun getSectionOrder(): List<SectionType> {

@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,7 +65,8 @@ fun SleepSection(
     onUpdateTimes: (bedTime: String?, wakeTime: String?) -> Unit,
     onDeleteSession: (Long) -> Unit,
     isCurrentDay: Boolean = true,
-    onOpenReorder: (() -> Unit)? = null
+    onOpenReorder: (() -> Unit)? = null,
+    onOpenRetroactiveSleep: (() -> Unit)? = null
 ) {
     val haptics = rememberSadhanaHaptics()
     val sleepSessions = sessions.filter { it.activityType == "SLEEP" }
@@ -73,11 +79,9 @@ fun SleepSection(
             .fillMaxWidth()
             .testTag("sleep_section_card"),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = sectionCardBorder(),
+        colors = sectionCardColors(),
+        elevation = sectionCardElevation()
     ) {
         Column(
             modifier = Modifier
@@ -219,6 +223,50 @@ fun SleepSection(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            if (isCurrentDay && totalSleepMinutes == 0L && activeSleepSession == null && onOpenRetroactiveSleep != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenRetroactiveSleep() }
+                        .testTag("prompt_retroactive_sleep_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bedtime,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Forgot to start sleep timer? Record times",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = "Record",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             // Action Buttons (Single tap start / wake)
             if (activeSleepSession != null) {

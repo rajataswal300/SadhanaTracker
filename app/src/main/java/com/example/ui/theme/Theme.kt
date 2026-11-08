@@ -6,9 +6,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
     primary = SaffronPrimaryDark,
@@ -26,7 +30,9 @@ private val DarkColorScheme = darkColorScheme(
     surface = DarkSurface,
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = DarkOnSurfaceVariant
+    onSurfaceVariant = DarkOnSurfaceVariant,
+    outline = Color(0xFF50443E),
+    outlineVariant = Color(0xFF38312D)
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -47,8 +53,65 @@ private val LightColorScheme = lightColorScheme(
     surface = WarmSurfaceLight,
     onSurface = WarmOnSurfaceLight,
     surfaceVariant = WarmSurfaceVariantLight,
-    onSurfaceVariant = WarmOnSurfaceVariantLight
+    onSurfaceVariant = WarmOnSurfaceVariantLight,
+    outline = Color(0xFFD7CCC8),
+    outlineVariant = Color(0xFFE8DFD8)
 )
+
+/**
+ * Accurately detects whether the active theme is dark using surface luminance.
+ */
+@Composable
+fun isAppInDarkTheme(): Boolean {
+    return MaterialTheme.colorScheme.surface.luminance() < 0.5f
+}
+
+/**
+ * Returns a subtle border in dark mode for card edge definition,
+ * and a refined, elegant border in light mode to frame views cleanly without thickness.
+ */
+@Composable
+fun sectionCardBorder(): androidx.compose.foundation.BorderStroke {
+    return if (isAppInDarkTheme()) {
+        androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        )
+    } else {
+        androidx.compose.foundation.BorderStroke(
+            1.dp,
+            Color(0xFFE2D7CE)
+        )
+    }
+}
+
+/**
+ * In light mode, 0.dp elevation eliminates the dark ambient shadow outline that looks like a thick border.
+ * In dark mode, 1.dp elevation provides subtle surface depth.
+ */
+@Composable
+fun sectionCardElevation(): androidx.compose.material3.CardElevation {
+    return if (isAppInDarkTheme()) {
+        CardDefaults.cardElevation(defaultElevation = 1.dp)
+    } else {
+        CardDefaults.cardElevation(defaultElevation = 0.dp)
+    }
+}
+
+/**
+ * In light mode, provides crisp surface background against the warm cream screen background.
+ * In dark mode, provides semi-transparent surfaceVariant.
+ */
+@Composable
+fun sectionCardColors(): androidx.compose.material3.CardColors {
+    return CardDefaults.cardColors(
+        containerColor = if (isAppInDarkTheme()) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+    )
+}
 
 @Composable
 fun MyApplicationTheme(

@@ -9,6 +9,9 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -102,11 +105,9 @@ fun GoogleSheetsIntegrationCard(
             .fillMaxWidth()
             .testTag("google_sheets_card"),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = sectionCardBorder(),
+        colors = sectionCardColors(),
+        elevation = sectionCardElevation()
     ) {
         Column(
             modifier = Modifier
@@ -422,14 +423,21 @@ fun GoogleSheetsIntegrationCard(
                     )
 
                     Text(
-                        text = "🔒 Strict Unique Dates: Each row in 'Daily Data' is guaranteed to be a unique date. Syncing updates existing rows in place without creating duplicate rows.",
+                        text = "🎨 Format Preserving: Any custom background colors, fonts, column widths, or formatting you apply in your browser are 100% preserved during sync.",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = Color(0xFF1B5E20),
                         fontWeight = FontWeight.SemiBold
                     )
 
                     Text(
-                        text = "💡 Your sheet will automatically maintain 2 tabs: 'Daily Data' and 'Visual Dashboard' with combo line/bar charts for sleep vs. reading, consistency charts, and KPI formulas!",
+                        text = "🔒 In-Place Updates: Each date in 'Daily Data' updates in place without wiping or recreating rows, preventing duplicate records and keeping custom styles intact.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = Color(0xFF1B5E20),
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Text(
+                        text = "💡 Your sheet also maintains 'Visual Dashboard' with charts, 'Learnings & Notes', and 'Book Library' with in-place updates!",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

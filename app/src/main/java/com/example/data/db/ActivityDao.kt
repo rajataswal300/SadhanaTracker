@@ -116,4 +116,13 @@ interface ActivityDao {
 
     @Query("DELETE FROM daily_checklist_completions WHERE itemId = :itemId")
     suspend fun deleteCompletionsForItem(itemId: Long)
+
+    @Query("SELECT * FROM activity_sessions WHERE endTimeMillis IS NULL ORDER BY startTimeMillis DESC")
+    suspend fun getActiveSessionsOnce(): List<ActivitySession>
+
+    @Query("SELECT * FROM activity_sessions WHERE dateKey = :dateKey ORDER BY startTimeMillis ASC")
+    suspend fun getSessionsForDateOnce(dateKey: String): List<ActivitySession>
+
+    @Query("SELECT * FROM daily_checklist_completions WHERE dateKey = :dateKey")
+    suspend fun getChecklistCompletionsForDateOnce(dateKey: String): List<DailyChecklistCompletion>
 }

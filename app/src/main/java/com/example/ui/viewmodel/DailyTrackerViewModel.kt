@@ -138,6 +138,9 @@ class DailyTrackerViewModel(
         _sectionOrder.value = defaultList
     }
 
+    private var lastKnownTodayDate: String = dateFormat.format(Date())
+    private var isUserExplicitlyViewingPastDate: Boolean = false
+
     private val _selectedDateKey = MutableStateFlow(dateFormat.format(Date()))
     val selectedDateKey: StateFlow<String> = _selectedDateKey.asStateFlow()
 
@@ -147,46 +150,9 @@ class DailyTrackerViewModel(
     private val _currentTickerTimeMillis = MutableStateFlow(System.currentTimeMillis())
     val currentTickerTimeMillis: StateFlow<Long> = _currentTickerTimeMillis.asStateFlow()
 
-    init {
-        // Seed initial checklist items (Chanting) if database is empty
-        viewModelScope.launch {
-            repository.seedDefaultChecklistItemsIfEmpty()
-        }
-
-        // Seed initial canonical books if library is empty
-        viewModelScope.launch {
-            repository.seedDefaultBooksIfEmpty()
-        }
-
-        // Ticker coroutine updating current time every second for live timer display
-        viewModelScope.launch {
-            while (isActive) {
-                _currentTickerTimeMillis.value = System.currentTimeMillis()
-                delay(1000L)
-            }
-        }
-
-        // Auto carry-forward notes from previous day if Today's note is empty
-        viewModelScope.launch {
-            delay(400L)
-            checkAndApplyCarryForwardIfEmpty()
-        }
-
-        // Real-time Firestore cloud sync when logged in
-        viewModelScope.launch {
-            currentUser.collect { user ->
-                if (user != null) {
-                    repository.firestoreSync?.startSync(user.uid, viewModelScope)
-                } else {
-                    repository.firestoreSync?.stopSync()
-                }
-            }
-        }
-    }
-
     // Book Library Streams
     val allBooks: StateFlow<List<BookEntity>> = repository.observeAllBooks()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val currentlyReadingBooks: StateFlow<List<BookEntity>> = allBooks
         .map { books -> books.filter { it.status == BookStatus.READING } }
@@ -197,10 +163,29 @@ class DailyTrackerViewModel(
 
     fun selectBookForSession(book: BookEntity?) {
         _selectedBookForSession.value = book
+        layoutPreferences?.saveSelectedBookId(book?.id)
+        repository.firestoreSync?.syncSelectedTimerBook(book?.id, book?.title)
+        if (book != null && book.status == BookStatus.NOT_READ) {
+            viewModelScope.launch {
+                repository.markBookAsReading(book.id)
+            }
+        }
+    }
+
+    suspend fun restoreSelectedBook(): BookEntity? {
+        val savedId = layoutPreferences?.getSelectedBookId()
+        if (savedId != null && savedId > 0) {
+            val direct = repository.getBookById(savedId)
+            if (direct != null) {
+                _selectedBookForSession.value = direct
+                return direct
+            }
+        }
+        return null
     }
 
     val activeSessions: StateFlow<List<ActivitySession>> = repository.observeActiveSessions()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val currentDaySessions: StateFlow<List<ActivitySession>> = _selectedDateKey
         .flatMapLatest { dateKey -> repository.observeSessionsForDate(dateKey) }
@@ -266,7 +251,106 @@ class DailyTrackerViewModel(
         ConsolidatedReport(PeriodFilter.THIS_WEEK, 0.0, 0, 0.0, 0, 0, 0, 0, 0, emptyList())
     )
 
+    init {
+        // Seed initial checklist items (Chanting) if database is empty
+        viewModelScope.launch {
+            repository.seedDefaultChecklistItemsIfEmpty()
+        }
+
+        // Seed initial canonical books if library is empty
+        viewModelScope.launch {
+            repository.seedDefaultBooksIfEmpty()
+        }
+
+        // Ticker coroutine updating current time every second for live timer display and midnight rollover
+        viewModelScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                _currentTickerTimeMillis.value = now
+                val currentToday = dateFormat.format(Date(now))
+                
+                // Only trigger rollover if a real calendar day change (midnight) occurred
+                if (currentToday != lastKnownTodayDate) {
+                    val wasViewingPreviousToday = (_selectedDateKey.value == lastKnownTodayDate)
+                    lastKnownTodayDate = currentToday
+                    if (wasViewingPreviousToday && !isUserExplicitlyViewingPastDate) {
+                        _selectedDateKey.value = currentToday
+                        checkAndApplyCarryForwardIfEmpty(currentToday)
+                    }
+                }
+                delay(1000L)
+            }
+        }
+
+        // Auto carry-forward notes from previous day if Today's note is empty
+        viewModelScope.launch {
+            delay(400L)
+            checkAndApplyCarryForwardIfEmpty()
+        }
+
+        // Real-time Firestore cloud sync when logged in
+        viewModelScope.launch {
+            currentUser.collect { user ->
+                if (user != null) {
+                    repository.firestoreSync?.startSync(user.uid, viewModelScope)
+                } else {
+                    repository.firestoreSync?.stopSync()
+                }
+            }
+        }
+
+        // Restore and maintain persisted book selection for reading timer tag
+        viewModelScope.launch {
+            restoreSelectedBook()
+            repository.observeAllBooks().collect { books ->
+                val currentSavedId = layoutPreferences?.getSelectedBookId()
+                val currentSelected = _selectedBookForSession.value
+                val targetId = currentSelected?.id ?: currentSavedId
+                if (targetId != null && books.isNotEmpty()) {
+                    val matched = books.find { it.id == targetId }
+                    if (matched != null) {
+                        _selectedBookForSession.value = matched
+                    } else if (currentSelected != null) {
+                        _selectedBookForSession.value = null
+                        layoutPreferences?.saveSelectedBookId(null)
+                    }
+                }
+            }
+        }
+
+        // Real-time multi-device sync for selected reading timer book
+        viewModelScope.launch {
+            repository.firestoreSync?.cloudSelectedTimerBook?.collect { pair ->
+                if (pair != null) {
+                    val (cloudId, cloudTitle) = pair
+                    if (cloudTitle != null || cloudId != null) {
+                        val currentBooks = allBooks.value
+                        val matched = currentBooks.find { (cloudId != null && it.id == cloudId) || (cloudTitle != null && it.title.equals(cloudTitle, ignoreCase = true)) }
+                        if (matched != null) {
+                            if (_selectedBookForSession.value?.id != matched.id) {
+                                _selectedBookForSession.value = matched
+                                layoutPreferences?.saveSelectedBookId(matched.id)
+                            }
+                        } else {
+                            val dbMatch = if (cloudId != null) repository.getBookById(cloudId) else null
+                            if (dbMatch != null) {
+                                _selectedBookForSession.value = dbMatch
+                                layoutPreferences?.saveSelectedBookId(dbMatch.id)
+                            }
+                        }
+                    } else if (_selectedBookForSession.value != null) {
+                        _selectedBookForSession.value = null
+                        layoutPreferences?.saveSelectedBookId(null)
+                    }
+                }
+            }
+        }
+    }
+
     fun setSelectedDate(dateKey: String) {
+        val todayStr = dateFormat.format(Date())
+        lastKnownTodayDate = todayStr
+        isUserExplicitlyViewingPastDate = (dateKey < todayStr)
         _selectedDateKey.value = dateKey
     }
 
@@ -276,8 +360,10 @@ class DailyTrackerViewModel(
 
     fun navigateDate(daysDelta: Int) {
         val todayStr = dateFormat.format(Date())
+        lastKnownTodayDate = todayStr
         if (daysDelta > 0 && _selectedDateKey.value >= todayStr) {
             _selectedDateKey.value = todayStr
+            isUserExplicitlyViewingPastDate = false
             return
         }
         try {
@@ -287,18 +373,45 @@ class DailyTrackerViewModel(
                 add(Calendar.DAY_OF_YEAR, daysDelta)
             }
             val newDateStr = dateFormat.format(cal.time)
-            if (daysDelta > 0 && newDateStr > todayStr) {
+            if (daysDelta > 0 && newDateStr >= todayStr) {
                 _selectedDateKey.value = todayStr
+                isUserExplicitlyViewingPastDate = false
             } else {
                 _selectedDateKey.value = newDateStr
+                isUserExplicitlyViewingPastDate = (newDateStr < todayStr)
             }
         } catch (_: Exception) {
             _selectedDateKey.value = todayStr
+            isUserExplicitlyViewingPastDate = false
         }
     }
 
     fun jumpToToday() {
-        _selectedDateKey.value = dateFormat.format(Date())
+        val today = dateFormat.format(Date())
+        lastKnownTodayDate = today
+        _selectedDateKey.value = today
+        isUserExplicitlyViewingPastDate = false
+    }
+
+    fun checkAndRefreshDateOnResume() {
+        val currentToday = dateFormat.format(Date())
+        val hasActiveSleep = try {
+            kotlinx.coroutines.runBlocking {
+                repository.observeActiveSessions().first().any { it.activityType == "SLEEP" }
+            }
+        } catch (_: Exception) {
+            activeSessions.value.any { it.activityType == "SLEEP" }
+        }
+
+        if (currentToday != lastKnownTodayDate || hasActiveSleep) {
+            val wasViewingPreviousToday = (_selectedDateKey.value == lastKnownTodayDate)
+            lastKnownTodayDate = currentToday
+            if ((wasViewingPreviousToday && !isUserExplicitlyViewingPastDate) || hasActiveSleep) {
+                _selectedDateKey.value = currentToday
+                isUserExplicitlyViewingPastDate = false
+                checkAndApplyCarryForwardIfEmpty(currentToday)
+            }
+        }
     }
 
     fun isToday(dateKey: String = _selectedDateKey.value): Boolean {
@@ -321,6 +434,26 @@ class DailyTrackerViewModel(
         }
     }
 
+    fun recordRetroactiveSleep(
+        dateKey: String,
+        bedTime: String,
+        wakeTime: String,
+        durationMinutes: Long,
+        startMillis: Long,
+        endMillis: Long
+    ) {
+        viewModelScope.launch {
+            repository.recordRetroactiveSleep(
+                dateKey = dateKey,
+                bedTime = bedTime,
+                wakeTime = wakeTime,
+                durationMinutes = durationMinutes,
+                startMillis = startMillis,
+                endMillis = endMillis
+            )
+        }
+    }
+
     fun startReadingSession(book: BookEntity? = _selectedBookForSession.value) {
         viewModelScope.launch {
             repository.startSession(
@@ -337,6 +470,15 @@ class DailyTrackerViewModel(
     fun addBook(title: String) {
         viewModelScope.launch {
             repository.addBook(title)
+        }
+    }
+
+    fun addBookAndTagSession(sessionId: Long, title: String) {
+        viewModelScope.launch {
+            val bookId = repository.addBook(title)
+            if (bookId > 0) {
+                repository.updateSessionBook(sessionId, bookId, title.trim())
+            }
         }
     }
 
@@ -357,6 +499,7 @@ class DailyTrackerViewModel(
             repository.markBookAsCompleted(id)
             if (_selectedBookForSession.value?.id == id) {
                 _selectedBookForSession.value = null
+                layoutPreferences?.saveSelectedBookId(null)
             }
         }
     }
@@ -378,13 +521,30 @@ class DailyTrackerViewModel(
             repository.deleteBook(id)
             if (_selectedBookForSession.value?.id == id) {
                 _selectedBookForSession.value = null
+                layoutPreferences?.saveSelectedBookId(null)
             }
+        }
+    }
+
+    fun updateSessionBook(sessionId: Long, book: BookEntity?) {
+        viewModelScope.launch {
+            repository.updateSessionBook(
+                sessionId = sessionId,
+                bookId = book?.id,
+                bookTitle = book?.title
+            )
         }
     }
 
     fun stopSession(sessionId: Long) {
         viewModelScope.launch {
             repository.stopSession(sessionId)
+            val todayStr = dateFormat.format(Date())
+            if (_selectedDateKey.value < todayStr) {
+                _selectedDateKey.value = todayStr
+                isUserExplicitlyViewingPastDate = false
+                checkAndApplyCarryForwardIfEmpty(todayStr)
+            }
         }
     }
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,18 +41,31 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.auth.AuthManager
+import com.example.data.awareness.CallAwarenessManager
+import com.example.data.awareness.NotificationHelper
+import com.example.data.awareness.SmartAwarenessScheduler
 import com.example.data.db.AppDatabase
 import com.example.data.firestore.FirestoreSyncRepository
 import com.example.data.repository.TrackerRepository
 import com.example.ui.components.AccountSyncSheet
+import com.example.ui.components.AwarenessSettingsSheet
+import com.example.ui.components.RetroactiveSleepDialog
 import com.example.ui.components.ShareReportDialog
 import com.example.ui.screens.DailyTrackerScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.DailyTrackerViewModel
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 enum class MainDestination(val label: String) {
     TODAY("Today"),
@@ -59,6 +73,12 @@ enum class MainDestination(val label: String) {
 }
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        const val EXTRA_SHOW_RETROACTIVE_SLEEP = "extra_show_retroactive_sleep"
+        const val EXTRA_RETROACTIVE_DATE_KEY = "extra_retroactive_date_key"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
@@ -66,18 +86,45 @@ class MainActivity : ComponentActivity() {
                 com.google.firebase.FirebaseApp.initializeApp(this)
             }
         } catch (_: Exception) {}
+
+        // Initialize notification channels and awareness alarms
+        NotificationHelper.createNotificationChannels(this)
+        lifecycleScope.launch {
+            SmartAwarenessScheduler.rescheduleAllAlarms(this@MainActivity)
+        }
+
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
-                MainApp()
+                MainApp(
+                    initialShowRetroactiveSleep = intent?.getBooleanExtra(EXTRA_SHOW_RETROACTIVE_SLEEP, false) ?: false,
+                    initialRetroactiveDateKey = intent?.getStringExtra(EXTRA_RETROACTIVE_DATE_KEY) ?: "",
+                    onOpenRetroactiveSleepExplicit = { dateKey ->
+                        // Handler if needed
+                    }
+                )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CallAwarenessManager.startMonitoring(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        CallAwarenessManager.stopMonitoring(this)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainApp() {
+fun MainApp(
+    initialShowRetroactiveSleep: Boolean = false,
+    initialRetroactiveDateKey: String = "",
+    onOpenRetroactiveSleepExplicit: ((String) -> Unit)? = null
+) {
     val context = LocalContext.current
     val database = remember { AppDatabase.getInstance(context) }
     val firestoreSync = remember { FirestoreSyncRepository(context, database.activityDao(), database.bookDao()) }
@@ -88,9 +135,17 @@ fun MainApp() {
         factory = DailyTrackerViewModel.Factory(repository, layoutPreferences, authManager)
     )
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.checkAndRefreshDateOnResume()
+    }
+
     var currentScreen by remember { mutableStateOf(MainDestination.TODAY) }
     var showTopShareDialog by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showAwarenessSheet by remember { mutableStateOf(false) }
+
+    var showRetroactiveSleepDialog by remember { mutableStateOf(initialShowRetroactiveSleep) }
+    var retroactiveDateKey by remember { mutableStateOf(initialRetroactiveDateKey) }
 
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
@@ -126,6 +181,19 @@ fun MainApp() {
                     )
                 },
                 actions = {
+                    // Smart Awareness & Reminders Settings
+                    IconButton(
+                        onClick = { showAwarenessSheet = true },
+                        modifier = Modifier.testTag("top_app_bar_awareness_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = "Smart Awareness & Reminders",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    // Account & Cloud Sync
                     IconButton(
                         onClick = { showAccountSheet = true },
                         modifier = Modifier.testTag("top_app_bar_account_button")
@@ -156,6 +224,7 @@ fun MainApp() {
                         }
                     }
 
+                    // Share Report
                     IconButton(
                         onClick = { showTopShareDialog = true },
                         modifier = Modifier.testTag("top_app_bar_share_button")
@@ -219,7 +288,17 @@ fun MainApp() {
                         sessions = daySessions,
                         activeSessions = activeSessions,
                         dailySummary = daySummary,
-                        checklistEntries = checklistEntries
+                        checklistEntries = checklistEntries,
+                        onOpenRetroactiveSleep = { date ->
+                            retroactiveDateKey = date
+                            showRetroactiveSleepDialog = true
+                        },
+                        onOpenAwarenessSettings = {
+                            showAwarenessSheet = true
+                        },
+                        onOpenAccountSheet = {
+                            showAccountSheet = true
+                        }
                     )
                 }
                 MainDestination.ANALYTICS -> {
@@ -259,6 +338,34 @@ fun MainApp() {
             syncStatus = syncStatus,
             lastSyncTimeMillis = lastSyncTimeMillis,
             onDismiss = { showAccountSheet = false }
+        )
+    }
+
+    if (showAwarenessSheet) {
+        AwarenessSettingsSheet(
+            onDismiss = { showAwarenessSheet = false }
+        )
+    }
+
+    if (showRetroactiveSleepDialog) {
+        val targetDate = retroactiveDateKey.ifBlank {
+            val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+            SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(cal.time)
+        }
+        RetroactiveSleepDialog(
+            dateKey = targetDate,
+            onDismiss = { showRetroactiveSleepDialog = false },
+            onSaveSleep = { bed, wake, dur, startMs, endMs ->
+                viewModel.recordRetroactiveSleep(
+                    dateKey = targetDate,
+                    bedTime = bed,
+                    wakeTime = wake,
+                    durationMinutes = dur,
+                    startMillis = startMs,
+                    endMillis = endMs
+                )
+                showRetroactiveSleepDialog = false
+            }
         )
     }
 }

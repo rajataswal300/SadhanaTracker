@@ -400,11 +400,11 @@ class GoogleSheetsSyncService(private val context: Context) {
 
     companion object {
         const val APPS_SCRIPT_TEMPLATE = """
-// ─── DAILY SADHANA GOOGLE APPS SCRIPT TEMPLATE (CLEAN SINGLE COLUMNS & UNIQUE DATES) ───
+// ─── DAILY SADHANA GOOGLE APPS SCRIPT TEMPLATE (FORMAT-PRESERVING & IN-PLACE SYNC) ───
 // 1. Open your Google Sheet at sheets.google.com
 // 2. Click Extensions > Apps Script
 // 3. Paste this code completely, overwriting all existing code.
-// 4. Click Deploy > New deployment > Select type 'Web app'
+// 4. Click Deploy > Manage deployments > Edit > New version > Deploy (or New deployment > Web app)
 // 5. Execute as: 'Me' | Who has access: 'Anyone'
 // 6. Click Deploy and copy the Web App URL into the Android App!
 
@@ -424,62 +424,71 @@ function doPost(e) {
       }
       
       var notesHeaders = ["Date", "Day", "Learnings & Notes", "Last Updated"];
-      var uniqueNotesMap = {};
       var nLastRow = notesSheet.getLastRow();
       var nLastCol = notesSheet.getLastColumn();
       
-      if (nLastRow > 1 && nLastCol >= 3) {
-        var nOldVals = notesSheet.getRange(2, 1, nLastRow - 1, nLastCol).getValues();
-        var nOldDisplay = notesSheet.getRange(2, 1, nLastRow - 1, 1).getDisplayValues();
-        for (var ni = 0; ni < nOldVals.length; ni++) {
-          var nDate = normalizeDate(nOldDisplay[ni][0] || nOldVals[ni][0]);
-          if (nDate) {
-            uniqueNotesMap[nDate] = nOldVals[ni];
+      // If brand new sheet, initialize headers with default styling once
+      if (nLastRow === 0 || nLastCol === 0) {
+        notesSheet.getRange(1, 1, 1, notesHeaders.length).setValues([notesHeaders]);
+        notesSheet.getRange(1, 1, 1, notesHeaders.length)
+          .setBackground("#1B5E20")
+          .setFontColor("#FFFFFF")
+          .setFontWeight("bold");
+        notesSheet.setFrozenRows(1);
+        notesSheet.getRange("A:A").setNumberFormat("@");
+        notesSheet.autoResizeColumns(1, notesHeaders.length);
+        notesSheet.setColumnWidth(3, 450);
+        notesSheet.getRange("C:C").setWrap(true);
+      }
+      
+      // Index existing date rows in Notes sheet (column 1)
+      var notesDateToRowMap = {};
+      var curNRow = notesSheet.getLastRow();
+      if (curNRow >= 2) {
+        var nDisplayVals = notesSheet.getRange(2, 1, curNRow - 1, 1).getDisplayValues();
+        for (var ni = 0; ni < nDisplayVals.length; ni++) {
+          var nDateKey = normalizeDate(nDisplayVals[ni][0]);
+          if (nDateKey) {
+            notesDateToRowMap[nDateKey] = ni + 2;
           }
         }
       }
       
       var notesRecords = data.notesRecords || [];
+      var newNoteRows = [];
       for (var nj = 0; nj < notesRecords.length; nj++) {
         var nr = notesRecords[nj];
         var nKey = normalizeDate(nr.dateKey);
         if (!nKey) continue;
-        uniqueNotesMap[nKey] = [
+        var noteRowData = [
           nKey,
           nr.dayOfWeek || "",
           nr.notes || "",
           nr.lastUpdated || ""
         ];
+        
+        if (notesDateToRowMap[nKey]) {
+          // Update in-place: preserves user formatting!
+          notesSheet.getRange(notesDateToRowMap[nKey], 1, 1, noteRowData.length).setValues([noteRowData]);
+        } else {
+          newNoteRows.push(noteRowData);
+        }
       }
       
-      var sortedNoteDates = Object.keys(uniqueNotesMap).sort();
-      var cleanNoteRows = [];
-      for (var sn = 0; sn < sortedNoteDates.length; sn++) {
-        cleanNoteRows.push(uniqueNotesMap[sortedNoteDates[sn]]);
+      if (newNoteRows.length > 0) {
+        var startNRow = notesSheet.getLastRow() + 1;
+        notesSheet.getRange(startNRow, 1, newNoteRows.length, notesHeaders.length).setValues(newNoteRows);
       }
       
-      notesSheet.clear();
-      notesSheet.getRange(1, 1, 1, notesHeaders.length).setValues([notesHeaders]);
-      notesSheet.getRange(1, 1, 1, notesHeaders.length)
-        .setBackground("#1B5E20")
-        .setFontColor("#FFFFFF")
-        .setFontWeight("bold");
-      notesSheet.setFrozenRows(1);
-      notesSheet.getRange("A:A").setNumberFormat("@");
-      
-      if (cleanNoteRows.length > 0) {
-        notesSheet.getRange(2, 1, cleanNoteRows.length, notesHeaders.length).setValues(cleanNoteRows);
+      if (notesSheet.getLastRow() >= 3) {
+        notesSheet.getRange(2, 1, notesSheet.getLastRow() - 1, notesHeaders.length).sort({ column: 1, ascending: true });
       }
-      
-      notesSheet.autoResizeColumns(1, notesHeaders.length);
-      notesSheet.setColumnWidth(3, 450);
-      notesSheet.getRange("C:C").setWrap(true);
       
       if (data.action === "sync_notes") {
         return ContentService.createTextOutput(JSON.stringify({
           status: "success",
           tab: "Learnings & Notes",
-          syncedNotes: cleanNoteRows.length
+          syncedNotes: notesRecords.length
         })).setMimeType(ContentService.MimeType.JSON);
       }
     }
@@ -492,163 +501,183 @@ function doPost(e) {
       }
       
       var bookHeaders = ["Book Title", "Status", "Times Read", "Last Read Date", "Date Added"];
-      var bRecords = data.bookRecords;
-      var bookRows = [];
+      var bLastRow = bookSheet.getLastRow();
+      var bLastCol = bookSheet.getLastColumn();
       
-      for (var bi = 0; bi < bRecords.length; bi++) {
-        var b = bRecords[bi];
-        bookRows.push([
-          b.title || "",
+      if (bLastRow === 0 || bLastCol === 0) {
+        bookSheet.getRange(1, 1, 1, bookHeaders.length).setValues([bookHeaders]);
+        bookSheet.getRange(1, 1, 1, bookHeaders.length)
+          .setBackground("#1A237E")
+          .setFontColor("#FFFFFF")
+          .setFontWeight("bold");
+        bookSheet.setFrozenRows(1);
+        bookSheet.autoResizeColumns(1, bookHeaders.length);
+        bookSheet.setColumnWidth(1, 320);
+        bookSheet.getRange("A:A").setWrap(true);
+      }
+      
+      // Index existing book titles (column 1)
+      var bookTitleToRowMap = {};
+      var curBRow = bookSheet.getLastRow();
+      if (curBRow >= 2) {
+        var bDisplayVals = bookSheet.getRange(2, 1, curBRow - 1, 1).getDisplayValues();
+        for (var bi = 0; bi < bDisplayVals.length; bi++) {
+          var bTitleKey = String(bDisplayVals[bi][0] || "").trim().toLowerCase();
+          if (bTitleKey) {
+            bookTitleToRowMap[bTitleKey] = bi + 2;
+          }
+        }
+      }
+      
+      var bRecords = data.bookRecords;
+      var newBookRows = [];
+      for (var bj = 0; bj < bRecords.length; bj++) {
+        var b = bRecords[bj];
+        var bTitle = String(b.title || "").trim();
+        if (!bTitle) continue;
+        var bKey = bTitle.toLowerCase();
+        var bookRowData = [
+          bTitle,
           b.status || "",
           b.completionCount || 0,
           b.lastRead || "",
           b.dateAdded || ""
-        ]);
+        ];
+        
+        if (bookTitleToRowMap[bKey]) {
+          // Update in place preserving formatting
+          bookSheet.getRange(bookTitleToRowMap[bKey], 1, 1, bookRowData.length).setValues([bookRowData]);
+        } else {
+          newBookRows.push(bookRowData);
+        }
       }
       
-      bookSheet.clear();
-      bookSheet.getRange(1, 1, 1, bookHeaders.length).setValues([bookHeaders]);
-      bookSheet.getRange(1, 1, 1, bookHeaders.length)
-        .setBackground("#1A237E")
-        .setFontColor("#FFFFFF")
-        .setFontWeight("bold");
-      bookSheet.setFrozenRows(1);
-      
-      if (bookRows.length > 0) {
-        bookSheet.getRange(2, 1, bookRows.length, bookHeaders.length).setValues(bookRows);
+      if (newBookRows.length > 0) {
+        var startBRow = bookSheet.getLastRow() + 1;
+        bookSheet.getRange(startBRow, 1, newBookRows.length, bookHeaders.length).setValues(newBookRows);
       }
-      
-      bookSheet.autoResizeColumns(1, bookHeaders.length);
-      bookSheet.setColumnWidth(1, 320);
-      bookSheet.getRange("A:A").setWrap(true);
     }
     
-    // 1. Setup or get 'Daily Data' sheet
+    // C. Setup or update 'Daily Data' sheet (FORMAT-PRESERVING & IN-PLACE SYNC)
     var dataSheet = ss.getSheetByName("Daily Data");
     if (!dataSheet) {
       dataSheet = ss.insertSheet("Daily Data");
     }
     
-    // Clean core headers — ONE column per metric (NO duplicate raw or 1/0 columns)
+    // Clean core headers
     var coreHeaders = [
       "Date", "Bedtime", "Wake Time", "Sleep Duration",
       "Reading Time", "Prabhupada Lecture", "Strong Maya Attack"
     ];
     
-    // Append custom dynamic toggle headers (1 column per switch)
     var customHeaders = data.customHeaders || [];
     var fullHeaders = coreHeaders.concat(customHeaders);
     
-    // Read ALL existing rows to preserve any older dates not in this batch
-    // Using a Map keyed by normalized 'YYYY-MM-DD' GUARANTEES 100% UNIQUE DATE ROWS!
-    var uniqueDateMap = {};
-    var lastRow = dataSheet.getLastRow();
-    var lastCol = dataSheet.getLastColumn();
+    var dLastRow = dataSheet.getLastRow();
+    var dLastCol = dataSheet.getLastColumn();
+    var existingHeaders = [];
     
-    if (lastRow > 1 && lastCol > 0) {
-      var oldValues = dataSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
-      var oldDisplayValues = dataSheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
-      
-      for (var rIdx = 0; rIdx < oldValues.length; rIdx++) {
-        var rawDate = oldDisplayValues[rIdx][0] || oldValues[rIdx][0];
-        var normDate = normalizeDate(rawDate);
-        if (normDate) {
-          uniqueDateMap[normDate] = oldValues[rIdx];
+    if (dLastRow >= 1 && dLastCol >= 1) {
+      existingHeaders = dataSheet.getRange(1, 1, 1, dLastCol).getValues()[0].map(function(h) { return String(h || "").trim(); });
+    }
+    
+    // If brand new sheet: write initial headers with default style
+    if (existingHeaders.length === 0 || existingHeaders[0] === "") {
+      dataSheet.getRange(1, 1, 1, fullHeaders.length).setValues([fullHeaders]);
+      dataSheet.getRange(1, 1, 1, fullHeaders.length)
+        .setBackground("#D84315")
+        .setFontColor("#FFFFFF")
+        .setFontWeight("bold");
+      dataSheet.setFrozenRows(1);
+      dataSheet.getRange("A:A").setNumberFormat("@");
+      if (fullHeaders.length >= 6) {
+        dataSheet.getRange(1, 6, 2, fullHeaders.length - 5).setHorizontalAlignment("center");
+      }
+      dataSheet.autoResizeColumns(1, fullHeaders.length);
+    } else {
+      // Row 1 already exists! DO NOT overwrite background color, font, or manual styles!
+      // If there are new custom toggle columns from the app not yet in the sheet, append them to the right:
+      for (var ch = 0; ch < fullHeaders.length; ch++) {
+        var headerName = fullHeaders[ch];
+        if (existingHeaders.indexOf(headerName) === -1) {
+          var nextCol = existingHeaders.length + 1;
+          dataSheet.getRange(1, nextCol).setValue(headerName);
+          existingHeaders.push(headerName);
+        }
+      }
+      fullHeaders = existingHeaders;
+    }
+    
+    // Index existing date rows (Column 1)
+    var dateToRowMap = {};
+    var currentDataLastRow = dataSheet.getLastRow();
+    if (currentDataLastRow >= 2) {
+      var dateDisplayVals = dataSheet.getRange(2, 1, currentDataLastRow - 1, 1).getDisplayValues();
+      for (var di = 0; di < dateDisplayVals.length; di++) {
+        var curDateKey = normalizeDate(dateDisplayVals[di][0]);
+        if (curDateKey) {
+          dateToRowMap[curDateKey] = di + 2; // actual row index in Google Sheet
         }
       }
     }
     
-    // Process incoming records:
-    // If date already exists -> UPDATES EXISTING ROW IN PLACE
-    // If date is new -> INSERTS AS NEW UNIQUE ROW
     var records = data.records || [];
     var updatedCount = 0;
     var insertedCount = 0;
+    var newRowsToAppend = [];
     
     for (var j = 0; j < records.length; j++) {
       var r = records[j];
       var dateKey = normalizeDate(r.dateKey);
       if (!dateKey) continue;
       
-      var rowData = [
-        dateKey,
-        r.bedtime || "--",
-        r.wakeTime || "--",
-        r.sleepDuration || "0m",
-        r.readingTime || "0m",
-        r.lectureWatched || "No",
-        r.strongMayaAttack || "No"
-      ];
-      
-      // Dynamic custom toggle values (1 column per toggle)
-      var toggles = r.customToggles || {};
-      for (var c = 0; c < customHeaders.length; c++) {
-        var cTitle = customHeaders[c];
-        var itemVal = toggles[cTitle];
-        rowData.push(itemVal || "No");
+      // Build row data aligned with fullHeaders
+      var rowData = [];
+      for (var cIdx = 0; cIdx < fullHeaders.length; cIdx++) {
+        var colName = fullHeaders[cIdx];
+        if (colName === "Date") rowData.push(dateKey);
+        else if (colName === "Bedtime") rowData.push(r.bedtime || "--");
+        else if (colName === "Wake Time") rowData.push(r.wakeTime || "--");
+        else if (colName === "Sleep Duration") rowData.push(r.sleepDuration || "0m");
+        else if (colName === "Reading Time") rowData.push(r.readingTime || "0m");
+        else if (colName === "Prabhupada Lecture") rowData.push(r.lectureWatched || "No");
+        else if (colName === "Strong Maya Attack") rowData.push(r.strongMayaAttack || "No");
+        else {
+          var toggles = r.customToggles || {};
+          var itemVal = toggles[colName];
+          rowData.push(itemVal || "No");
+        }
       }
       
-      if (uniqueDateMap[dateKey]) {
+      if (dateToRowMap[dateKey]) {
+        // IN-PLACE UPDATE: Updates values only, keeping all manual colors, fonts, widths 100% intact!
+        dataSheet.getRange(dateToRowMap[dateKey], 1, 1, fullHeaders.length).setValues([rowData]);
         updatedCount++;
       } else {
+        newRowsToAppend.push(rowData);
         insertedCount++;
       }
-      
-      // Overwrite / upsert in unique date map
-      uniqueDateMap[dateKey] = rowData;
     }
     
-    // Sort all unique dates chronologically ascending (e.g. 2026-10-28, 2026-10-29, 2026-10-30)
-    var sortedDates = Object.keys(uniqueDateMap).sort();
-    
-    // Build clean 2D dataset
-    var cleanRows = [];
-    for (var s = 0; s < sortedDates.length; s++) {
-      var dStr = sortedDates[s];
-      var row = uniqueDateMap[dStr];
-      while (row.length < fullHeaders.length) {
-        row.push("");
-      }
-      if (row.length > fullHeaders.length) {
-        row = row.slice(0, fullHeaders.length);
-      }
-      row[0] = dStr; // Ensure date column is formatted as clean YYYY-MM-DD
-      cleanRows.push(row);
+    // Append any new date rows that didn't exist in the sheet
+    if (newRowsToAppend.length > 0) {
+      var appendStartRow = dataSheet.getLastRow() + 1;
+      dataSheet.getRange(appendStartRow, 1, newRowsToAppend.length, fullHeaders.length).setValues(newRowsToAppend);
+      // Ensure column A format for new rows is plain text
+      dataSheet.getRange(appendStartRow, 1, newRowsToAppend.length, 1).setNumberFormat("@");
     }
     
-    // Clear sheet contents to completely purge any old duplicate or cluttered columns
-    dataSheet.clear();
-    
-    // Set Header row (Row 1)
-    dataSheet.getRange(1, 1, 1, fullHeaders.length).setValues([fullHeaders]);
-    dataSheet.getRange(1, 1, 1, fullHeaders.length)
-      .setBackground("#D84315")
-      .setFontColor("#FFFFFF")
-      .setFontWeight("bold");
-    dataSheet.setFrozenRows(1);
-    
-    // Set Column A as Plain Text so Google Sheets never shifts dates by timezones
-    dataSheet.getRange("A:A").setNumberFormat("@");
-    
-    // Center align status columns (Lecture, Maya Attack, Custom Switches)
-    if (fullHeaders.length >= 6) {
-      dataSheet.getRange(1, 6, Math.max(cleanRows.length + 1, 2), fullHeaders.length - 5)
-        .setHorizontalAlignment("center");
+    // Sort rows by Date (Column 1) chronologically without wiping any cell formatting
+    if (dataSheet.getLastRow() >= 3) {
+      dataSheet.getRange(2, 1, dataSheet.getLastRow() - 1, fullHeaders.length).sort({ column: 1, ascending: true });
     }
     
-    // Bulk write all clean, deduplicated, unique date rows
-    if (cleanRows.length > 0) {
-      dataSheet.getRange(2, 1, cleanRows.length, fullHeaders.length).setValues(cleanRows);
-    }
-    
-    dataSheet.autoResizeColumns(1, fullHeaders.length);
-    
-    // 2. Setup or refresh 'Visual Dashboard' sheet with automated analytics
+    // Setup or refresh 'Visual Dashboard' sheet with automated analytics
     setupDashboard(ss, dataSheet, customHeaders);
     
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
-      totalUniqueDates: cleanRows.length,
+      totalRows: dataSheet.getLastRow() - 1,
       columnsCount: fullHeaders.length,
       updatedRows: updatedCount,
       insertedRows: insertedCount

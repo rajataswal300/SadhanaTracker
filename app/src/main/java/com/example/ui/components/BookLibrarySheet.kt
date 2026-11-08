@@ -3,6 +3,10 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -182,10 +186,9 @@ fun BookLibrarySheet(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                colors = sectionCardColors(),
+                elevation = sectionCardElevation(),
+                border = sectionCardBorder()
             ) {
                 Row(
                     modifier = Modifier
@@ -474,9 +477,9 @@ fun BookItemCard(
     val isPending = book.status == BookStatus.NOT_READ
 
     val borderColor = when {
-        isReading -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-        isCompleted -> Color(0xFF2E7D32).copy(alpha = 0.4f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        isReading -> if (isAppInDarkTheme()) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color(0xFFF57C00).copy(alpha = 0.4f)
+        isCompleted -> Color(0xFF2E7D32).copy(alpha = if (isAppInDarkTheme()) 0.4f else 0.35f)
+        else -> if (isAppInDarkTheme()) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f) else Color(0xFFE8DFD8)
     }
 
     val cardBg = when {
@@ -491,6 +494,7 @@ fun BookItemCard(
             .testTag("book_card_${book.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, borderColor)
     ) {
         Column(

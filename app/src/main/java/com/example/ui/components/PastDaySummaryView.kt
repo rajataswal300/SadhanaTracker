@@ -6,6 +6,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -50,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ActivitySession
+import com.example.data.model.BookEntity
 import com.example.data.model.ChecklistEntry
 import com.example.data.model.DailySummary
 import java.text.SimpleDateFormat
@@ -88,8 +95,14 @@ fun PastDaySummaryView(
     onToggleMayaAttack: (Boolean) -> Unit,
     onUpdateTimes: (bedTime: String?, wakeTime: String?) -> Unit,
     onToggleChecklistItem: (itemId: Long, isCompleted: Boolean) -> Unit,
-    onUpdateNotes: ((String) -> Unit)? = null
+    onUpdateNotes: ((String) -> Unit)? = null,
+    onOpenRetroactiveSleep: (() -> Unit)? = null,
+    books: List<BookEntity> = emptyList(),
+    onTagSessionBook: (sessionId: Long, book: BookEntity?) -> Unit = { _, _ -> },
+    onAddNewBookAndTag: (sessionId: Long, title: String) -> Unit = { _, _ -> }
 ) {
+    val haptics = rememberSadhanaHaptics()
+    var sessionToTag by remember { mutableStateOf<ActivitySession?>(null) }
     val sleepSessions = sessions.filter { it.activityType == "SLEEP" }
     val readingSessions = sessions.filter { it.activityType == "READING" }
 
@@ -104,7 +117,6 @@ fun PastDaySummaryView(
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
-    val haptics = rememberSadhanaHaptics()
 
     Column(
         modifier = Modifier
@@ -116,10 +128,15 @@ fun PastDaySummaryView(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            border = if (isAppInDarkTheme()) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+            },
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-            )
+            ),
+            elevation = sectionCardElevation()
         ) {
             Column(
                 modifier = Modifier
@@ -245,6 +262,20 @@ fun PastDaySummaryView(
             badgeText = if (totalSleepMinutes > 0) "${(totalSleepMinutes / 60.0).let { Math.round(it * 10) / 10.0 }}h" else "0h"
         )
 
+        if (totalSleepMinutes == 0L && onOpenRetroactiveSleep != null) {
+            FilledTonalButton(
+                onClick = onOpenRetroactiveSleep,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("past_day_record_sleep_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Forgot to record sleep? Log Bedtime & Wakeup", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+
         // Book Reading Summary Card
         PastDayMetricCard(
             title = "Book Reading",
@@ -283,11 +314,9 @@ fun PastDaySummaryView(
                 .fillMaxWidth()
                 .testTag("past_day_checklist_card"),
             shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-            ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            border = sectionCardBorder(),
+            colors = sectionCardColors(),
+            elevation = sectionCardElevation()
         ) {
             Column(
                 modifier = Modifier
@@ -400,11 +429,9 @@ fun PastDaySummaryView(
                 .fillMaxWidth()
                 .testTag("past_day_notes_card"),
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-            ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            border = sectionCardBorder(),
+            colors = sectionCardColors(),
+            elevation = sectionCardElevation()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -475,11 +502,9 @@ fun PastDaySummaryView(
                     .clickable { showDetails = !showDetails }
                     .testTag("session_details_card"),
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                border = sectionCardBorder(),
+                colors = sectionCardColors(),
+                elevation = sectionCardElevation()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -517,13 +542,9 @@ fun PastDaySummaryView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (s.activityType == "SLEEP") {
-                                                "Sleep: ${s.subType}"
-                                            } else {
-                                                if (!s.bookTitle.isNullOrBlank()) "Reading: ${s.bookTitle}" else "Reading"
-                                            },
+                                            text = if (s.activityType == "SLEEP") "Sleep: ${s.subType}" else "Reading",
                                             fontWeight = FontWeight.SemiBold,
                                             style = MaterialTheme.typography.bodySmall
                                         )
@@ -533,6 +554,82 @@ fun PastDaySummaryView(
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (s.activityType == "READING") {
+                                            if (!s.bookTitle.isNullOrBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                                    modifier = Modifier
+                                                        .padding(top = 2.dp)
+                                                        .clickable {
+                                                            haptics.buttonClick()
+                                                            sessionToTag = s
+                                                        }
+                                                        .testTag("past_day_session_book_tag_${s.id}")
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.MenuBook,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(11.dp),
+                                                            tint = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = s.bookTitle,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 11.sp
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(
+                                                            imageVector = Icons.Default.Edit,
+                                                            contentDescription = "Edit book tag",
+                                                            modifier = Modifier.size(10.dp),
+                                                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                                    modifier = Modifier
+                                                        .padding(top = 2.dp)
+                                                        .clickable {
+                                                            haptics.buttonClick()
+                                                            sessionToTag = s
+                                                        }
+                                                        .testTag("past_day_tag_session_button_${s.id}")
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.BookmarkAdd,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(11.dp),
+                                                            tint = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "+ Tag Book",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 11.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = TimerHelpers.formatMinutes(s.durationMinutes),
@@ -547,6 +644,22 @@ fun PastDaySummaryView(
                 }
             }
         }
+    }
+
+    sessionToTag?.let { session ->
+        TagSessionBookDialog(
+            session = session,
+            books = books,
+            onTagBook = { book ->
+                onTagSessionBook(session.id, book)
+                sessionToTag = null
+            },
+            onAddNewBookAndTag = { title ->
+                onAddNewBookAndTag(session.id, title)
+                sessionToTag = null
+            },
+            onDismiss = { sessionToTag = null }
+        )
     }
 
     // "Edit This Day" Retroactive Edit Dialog
@@ -767,11 +880,9 @@ fun PastDayMetricCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = sectionCardBorder(),
+        colors = sectionCardColors(),
+        elevation = sectionCardElevation()
     ) {
         Row(
             modifier = Modifier

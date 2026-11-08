@@ -1,6 +1,6 @@
 {
-  "summary": "Implemented one-tap Google Sign-In with Android Credential Manager and real-time Cloud Firestore synchronization.\n- Users can sign in with their Google account to back up all their sadhana data.\n- Installing the app on another Android device with the same Google account automatically loads all records.\n- Changes made on either device synchronize in real-time with offline support and automatic merge of local data.",
-  "updatedAt": "2026-11-05T12:48:13.259248619Z",
+  "summary": "Implementation plan to automatically refresh the app to the current day upon unlocking/resuming the phone in the morning or crossing midnight, allowing users to wake up directly on Today's tracker page with the active sleep timer banner.",
+  "updatedAt": "2026-11-06T05:30:57.958980545Z",
   "requestFeedback": true,
   "userFacing": true
 }

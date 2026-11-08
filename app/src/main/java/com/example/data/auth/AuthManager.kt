@@ -1,5 +1,6 @@
 package com.example.data.auth
 
+import android.app.Activity
 import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -7,7 +8,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.example.R
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -20,17 +22,18 @@ import kotlinx.coroutines.tasks.await
 
 class AuthManager(private val context: Context) {
 
-    private val auth: FirebaseAuth? by lazy {
-        try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context)
+    val auth: FirebaseAuth?
+        get() {
+            return try {
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context)
+                }
+                FirebaseAuth.getInstance()
+            } catch (e: Exception) {
+                Log.e("AuthManager", "Failed to get FirebaseAuth instance", e)
+                null
             }
-            FirebaseAuth.getInstance()
-        } catch (e: Exception) {
-            Log.e("AuthManager", "Failed to get FirebaseAuth instance", e)
-            null
         }
-    }
 
     private val credentialManager: CredentialManager? by lazy {
         try {
@@ -59,14 +62,10 @@ class AuthManager(private val context: Context) {
 
     fun getServerClientId(): String {
         return try {
-            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-            if (resId != 0) {
-                context.getString(resId)
-            } else {
-                "1009330572828-hn73d0r18tscgf1ksav0fi95aplgm9pf.apps.googleusercontent.com"
-            }
+            context.getString(R.string.default_web_client_id)
         } catch (e: Exception) {
-            "1009330572828-hn73d0r18tscgf1ksav0fi95aplgm9pf.apps.googleusercontent.com"
+            Log.e("AuthManager", "default_web_client_id not found in resources", e)
+            ""
         }
     }
 
@@ -75,18 +74,19 @@ class AuthManager(private val context: Context) {
         val credManager = credentialManager ?: return Result.failure(IllegalStateException("Google Credential Manager is not supported on this device"))
         val serverClientId = getServerClientId()
 
+        if (serverClientId.isBlank()) {
+            return Result.failure(IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found"))
+        }
+
         return try {
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(false)
-                .setServerClientId(serverClientId)
-                .setAutoSelectEnabled(false)
-                .build()
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = serverClientId).build()
 
             val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
+                .addCredentialOption(signInOption)
                 .build()
 
-            val response = credManager.getCredential(context = activityContext, request = request)
+            val targetContext = if (activityContext is Activity) activityContext else context
+            val response = credManager.getCredential(context = targetContext, request = request)
             val credential = response.credential
 
             if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -95,6 +95,7 @@ class AuthManager(private val context: Context) {
                 val authResult = fbAuth.signInWithCredential(firebaseCredential).await()
                 val user = authResult.user
                 if (user != null) {
+                    _currentUser.value = user
                     Result.success(user)
                 } else {
                     Result.failure(IllegalStateException("Firebase user was null after sign-in"))
@@ -103,8 +104,10 @@ class AuthManager(private val context: Context) {
                 Result.failure(IllegalStateException("Unexpected credential type: ${credential.type}"))
             }
         } catch (e: GetCredentialCancellationException) {
+            Log.w("AuthManager", "Google Sign-In cancelled: ${e.message}", e)
             Result.failure(e)
         } catch (e: Exception) {
+            Log.e("AuthManager", "Google Sign-In failed", e)
             Result.failure(e)
         }
     }
@@ -112,6 +115,7 @@ class AuthManager(private val context: Context) {
     suspend fun signOut() {
         try {
             auth?.signOut()
+            _currentUser.value = null
             credentialManager?.clearCredentialState(ClearCredentialStateRequest())
         } catch (e: Exception) {
             // Ignore sign-out exceptions
