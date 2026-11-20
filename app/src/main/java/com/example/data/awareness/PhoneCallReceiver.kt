@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.telephony.TelephonyManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class PhoneCallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -16,7 +19,15 @@ class PhoneCallReceiver : BroadcastReceiver() {
                 else -> -1
             }
             if (state != -1) {
-                CallAwarenessManager.onCallStateChanged(context, state)
+                val pendingResult = goAsync()
+                val appContext = context.applicationContext ?: context
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        CallAwarenessManager.handleCallStateChangedSuspend(appContext, state)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
             }
         }
     }

@@ -1,10 +1,15 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.auth.AuthManager
+import com.example.data.awareness.AwarenessPreferences
+import com.example.data.awareness.InterruptedSession
+import com.example.data.awareness.LecturePlaylistItem
+import com.example.data.awareness.NotificationHelper
 import com.example.data.firestore.SyncStatus
 import com.example.data.model.ActivitySession
 import com.example.data.model.BookEntity
@@ -16,16 +21,21 @@ import com.example.data.model.DailySummary
 import com.example.data.model.SectionType
 import com.example.data.prefs.LayoutPreferences
 import com.example.data.repository.TrackerRepository
+import com.example.ui.components.TimerHelpers
+import com.example.util.PlaylistSourceHelper
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -35,10 +45,13 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-enum class PeriodFilter(val label: String) {
-    THIS_WEEK("This Week"),
-    THIS_MONTH("This Month"),
-    ALL_TIME("All-Time")
+enum class PeriodFilter(val label: String, val shortLabel: String) {
+    THREE_DAYS("3 Days", "3D"),
+    THIS_WEEK("1 Week", "1W"),
+    TWO_WEEKS("2 Weeks", "2W"),
+    THIS_MONTH("1 Month", "1M"),
+    ALL_TIME("All-Time", "All"),
+    CUSTOM("Custom", "Custom")
 }
 
 data class DayReportItem(
@@ -47,7 +60,35 @@ data class DayReportItem(
     val sleepMinutes: Long,
     val readingMinutes: Long,
     val lectureWatched: Boolean,
-    val strongMayaAttack: Boolean = false
+    val chanted16Rounds: Boolean = false,
+    val strongMayaAttack: Boolean = false,
+    val shortDateLabel: String = "",
+    val nightSleepMinutes: Long = sleepMinutes,
+    val napMinutes: Long = 0L,
+    val bedtimeEveningMinutes: Int? = null,
+    val bedtimeDisplay: String? = null,
+    val wakeTimeMinutes: Int? = null,
+    val wakeTimeDisplay: String? = null,
+    val checklistCompletedCount: Int = 0,
+    val checklistTotalCount: Int = 0,
+    val checklistPercent: Int = 0,
+    val mayaCleanStreakDays: Int = 0
+)
+
+data class MayaAttackInsights(
+    val daysSinceLastAttack: Int? = null,
+    val lastAttackDateKey: String? = null,
+    val lastAttackDisplay: String = "None yet",
+    val lastAttackShortDisplay: String = "None",
+    val currentCleanStreakDays: Int = 0,
+    val longestCleanStreakDays: Int = 0,
+    val totalAttacksAllTime: Int = 0,
+    val attacksInPeriod: Int = 0,
+    val cleanRatePercentInPeriod: Int = 100,
+    val attacksWithMissedChanting: Int = 0,
+    val attacksWithMissedLecture: Int = 0,
+    val attacksWithShortSleep: Int = 0,
+    val attacksWithLoggedSleep: Int = 0
 )
 
 data class ConsolidatedReport(
@@ -57,16 +98,33 @@ data class ConsolidatedReport(
     val averageReadingMinutes: Double,
     val totalReadingMinutes: Long,
     val lectureWatchedDays: Int,
+    val chanted16RoundsDays: Int = 0,
     val mayaAttackDays: Int = 0,
     val totalDays: Int,
     val consistencyPercentage: Int,
-    val dailyItems: List<DayReportItem>
+    val chantedConsistencyPercentage: Int = 0,
+    val dailyItems: List<DayReportItem>,
+    val rangeSubtitle: String = period.label,
+    val averageNightSleepMinutes: Double = 0.0,
+    val averageNapMinutes: Double = 0.0,
+    val averageChecklistPercent: Int = 0,
+    val sleepTrend: TrendSummary = TrendSummary.steady(),
+    val readingTrend: TrendSummary = TrendSummary.steady(),
+    val bedtimeTrend: TrendSummary = TrendSummary.steady(),
+    val wakeTimeTrend: TrendSummary = TrendSummary.steady(),
+    val checklistTrend: TrendSummary = TrendSummary.steady(),
+    val mayaTrend: TrendSummary = TrendSummary.steady(),
+    val chantingTrend: TrendSummary = TrendSummary.steady(),
+    val currentChantingStreakDays: Int = 0,
+    val longestChantingStreakDays: Int = 0,
+    val mayaInsights: MayaAttackInsights = MayaAttackInsights()
 )
 
 class DailyTrackerViewModel(
     private val repository: TrackerRepository,
     private val layoutPreferences: LayoutPreferences? = null,
-    private val authManager: AuthManager? = null
+    private val authManager: AuthManager? = null,
+    private val awarenessPreferences: AwarenessPreferences? = null
 ) : ViewModel() {
 
     val currentUser: StateFlow<FirebaseUser?> = authManager?.currentUser
@@ -113,6 +171,20 @@ class DailyTrackerViewModel(
     private val displayDateFormat = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault())
     private val dayOfWeekFormat = SimpleDateFormat("EEE", Locale.getDefault())
 
+    private val _interruptedReadingSession = MutableStateFlow(
+        awarenessPreferences?.getInterruptedSession()?.takeIf { it.activityType == "READING" }
+    )
+    val interruptedReadingSession: StateFlow<InterruptedSession?> = _interruptedReadingSession.asStateFlow()
+
+    private val awarenessPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        refreshCallInterruptionState()
+    }
+
+    fun refreshCallInterruptionState() {
+        _interruptedReadingSession.value =
+            awarenessPreferences?.getInterruptedSession()?.takeIf { it.activityType == "READING" }
+    }
+
     private val _sectionOrder = MutableStateFlow(
         layoutPreferences?.getSectionOrder() ?: SectionType.DEFAULT_ORDER
     )
@@ -121,21 +193,632 @@ class DailyTrackerViewModel(
     fun moveSection(fromIndex: Int, toIndex: Int) {
         val current = _sectionOrder.value.toMutableList()
         if (fromIndex in current.indices && toIndex in current.indices && fromIndex != toIndex) {
+            val previousShareIndex = current.indexOf(SectionType.SHARE)
             val item = current.removeAt(fromIndex)
             current.add(toIndex, item)
+            val newShareIndex = current.indexOf(SectionType.SHARE)
+            val shareTouched = item == SectionType.SHARE || newShareIndex != previousShareIndex
+            val manualFlag = when {
+                shareTouched && current.lastOrNull() != SectionType.SHARE -> true
+                item == SectionType.SHARE && current.lastOrNull() == SectionType.SHARE -> false
+                shareTouched -> true
+                else -> null
+            }
             _sectionOrder.value = current
-            layoutPreferences?.saveSectionOrder(current)
+            layoutPreferences?.saveSectionOrder(current, shareManuallyMoved = manualFlag)
         }
     }
 
     fun setSectionOrder(newOrder: List<SectionType>) {
-        _sectionOrder.value = newOrder
-        layoutPreferences?.saveSectionOrder(newOrder)
+        val cleaned = newOrder.filter { it != SectionType.SHEETS }.distinct()
+        _sectionOrder.value = cleaned
+        val shareMovedFromBottom = cleaned.lastOrNull() != SectionType.SHARE
+        layoutPreferences?.saveSectionOrder(
+            order = cleaned,
+            shareManuallyMoved = shareMovedFromBottom
+        )
     }
 
     fun resetSectionOrder() {
         val defaultList = layoutPreferences?.resetToDefault() ?: SectionType.DEFAULT_ORDER
         _sectionOrder.value = defaultList
+    }
+
+    // Lecture YouTube Playlist Sequence Tracking (supports multiple playlists)
+    private val initialPlaylists = awarenessPreferences?.getLecturePlaylists() ?: emptyList()
+    private val initialActivePlaylist = initialPlaylists.find {
+        it.playlistId == awarenessPreferences?.activeLecturePlaylistId
+    } ?: initialPlaylists.firstOrNull()
+
+    private val _lecturePlaylists = MutableStateFlow(initialPlaylists)
+    val lecturePlaylists: StateFlow<List<LecturePlaylistItem>> = _lecturePlaylists.asStateFlow()
+
+    private val _lecturePlaylistUrl = MutableStateFlow(initialActivePlaylist?.url ?: awarenessPreferences?.lecturePlaylistUrl)
+    val lecturePlaylistUrl: StateFlow<String?> = _lecturePlaylistUrl.asStateFlow()
+
+    private val _lecturePlaylistId = MutableStateFlow(initialActivePlaylist?.playlistId ?: awarenessPreferences?.lecturePlaylistId)
+    val lecturePlaylistId: StateFlow<String?> = _lecturePlaylistId.asStateFlow()
+
+    private val _lecturePlaylistTitle = MutableStateFlow(initialActivePlaylist?.title ?: awarenessPreferences?.lecturePlaylistTitle)
+    val lecturePlaylistTitle: StateFlow<String?> = _lecturePlaylistTitle.asStateFlow()
+
+    private val _lectureCurrentVideoIndex = MutableStateFlow(initialActivePlaylist?.currentVideoIndex ?: awarenessPreferences?.lectureCurrentVideoIndex ?: 1)
+    val lectureCurrentVideoIndex: StateFlow<Int> = _lectureCurrentVideoIndex.asStateFlow()
+
+    private val _lectureCurrentVideoId = MutableStateFlow(initialActivePlaylist?.currentVideoId ?: awarenessPreferences?.lectureCurrentVideoId)
+    val lectureCurrentVideoId: StateFlow<String?> = _lectureCurrentVideoId.asStateFlow()
+
+    private val _lectureCurrentVideoTitle = MutableStateFlow(initialActivePlaylist?.currentVideoTitle ?: awarenessPreferences?.lectureCurrentVideoTitle)
+    val lectureCurrentVideoTitle: StateFlow<String?> = _lectureCurrentVideoTitle.asStateFlow()
+
+    private val _isFetchingCurrentVideoInfo = MutableStateFlow(false)
+    val isFetchingCurrentVideoInfo: StateFlow<Boolean> = _isFetchingCurrentVideoInfo.asStateFlow()
+
+    private val _lectureTotalVideos = MutableStateFlow(initialActivePlaylist?.totalVideos ?: awarenessPreferences?.lectureTotalVideos)
+    val lectureTotalVideos: StateFlow<Int?> = _lectureTotalVideos.asStateFlow()
+
+    private fun applyLecturePlaylistsState(
+        playlists: List<LecturePlaylistItem>,
+        activePlaylistId: String?,
+        persistAndSync: Boolean = true
+    ) {
+        val cleanList = playlists.distinctBy { it.playlistId }
+        val active = cleanList.find { it.playlistId == activePlaylistId } ?: cleanList.firstOrNull()
+
+        _lecturePlaylists.value = cleanList
+        _lecturePlaylistUrl.value = active?.url
+        _lecturePlaylistId.value = active?.playlistId
+        _lecturePlaylistTitle.value = active?.title
+        _lectureCurrentVideoIndex.value = active?.currentVideoIndex ?: 1
+        _lectureCurrentVideoId.value = active?.currentVideoId
+        _lectureCurrentVideoTitle.value = active?.currentVideoTitle
+        _lectureTotalVideos.value = active?.totalVideos
+
+        if (persistAndSync) {
+            if (cleanList.isEmpty()) {
+                awarenessPreferences?.clearLecturePlaylist()
+                repository.firestoreSync?.deleteLecturePlaylistFromCloud()
+            } else {
+                awarenessPreferences?.saveLecturePlaylists(cleanList, active?.playlistId)
+                repository.firestoreSync?.syncLecturePlaylistsToCloud(
+                    playlists = cleanList,
+                    activePlaylistId = active?.playlistId,
+                    lastAdvancedDate = awarenessPreferences?.lectureLastAdvancedDate,
+                    lastAdvancedPlaylistId = awarenessPreferences?.lectureLastAdvancedPlaylistId
+                )
+            }
+        }
+    }
+
+    private fun refreshCurrentVideoInfo(playlistId: String?, targetIndex: Int) {
+        val cleanId = playlistId?.trim()
+        if (cleanId.isNullOrBlank()) return
+        val safeTarget = targetIndex.coerceAtLeast(1)
+        val targetUrl = _lecturePlaylists.value.find { it.playlistId == cleanId }?.url
+            ?: _lecturePlaylistUrl.value
+
+        viewModelScope.launch {
+            _isFetchingCurrentVideoInfo.value = true
+            try {
+                val info = PlaylistSourceHelper.fetchVideoInfo(targetUrl, cleanId, safeTarget)
+                if (info != null) {
+                    val updatedList = _lecturePlaylists.value.map { item ->
+                        if (item.playlistId == cleanId && item.currentVideoIndex == safeTarget) {
+                            item.copy(
+                                title = item.title?.takeIf { it.isNotBlank() } ?: info.playlistTitle,
+                                totalVideos = info.totalVideos ?: item.totalVideos,
+                                currentVideoId = info.videoId ?: item.currentVideoId,
+                                currentVideoTitle = info.videoTitle ?: item.currentVideoTitle,
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                        } else item
+                    }
+                    if (updatedList.isNotEmpty()) {
+                        val activeId = _lecturePlaylistId.value
+                        applyLecturePlaylistsState(updatedList, activeId, persistAndSync = true)
+                    } else if (_lecturePlaylistId.value == cleanId && _lectureCurrentVideoIndex.value == safeTarget) {
+                        info.videoId?.let { vid ->
+                            _lectureCurrentVideoId.value = vid
+                            awarenessPreferences?.lectureCurrentVideoId = vid
+                        }
+                        info.videoTitle?.let { vTitle ->
+                            _lectureCurrentVideoTitle.value = vTitle
+                            awarenessPreferences?.lectureCurrentVideoTitle = vTitle
+                        }
+                    }
+                }
+            } finally {
+                if (_lecturePlaylistId.value == cleanId && _lectureCurrentVideoIndex.value == safeTarget) {
+                    _isFetchingCurrentVideoInfo.value = false
+                }
+            }
+        }
+    }
+
+    fun selectLecturePlaylist(playlistId: String) {
+        val target = _lecturePlaylists.value.find { it.playlistId == playlistId } ?: return
+        applyLecturePlaylistsState(_lecturePlaylists.value, target.playlistId, persistAndSync = true)
+        if (target.currentVideoId.isNullOrBlank() || target.currentVideoTitle.isNullOrBlank()) {
+            refreshCurrentVideoInfo(target.playlistId, target.currentVideoIndex)
+        }
+    }
+
+    fun configureLecturePlaylist(
+        url: String,
+        playlistId: String,
+        title: String?,
+        startIndex: Int,
+        totalVideos: Int?,
+        currentVideoId: String? = null,
+        currentVideoTitle: String? = null,
+        originalPlaylistId: String? = null
+    ) {
+        val safeIndex = startIndex.coerceAtLeast(1)
+        val newItem = LecturePlaylistItem(
+            playlistId = playlistId,
+            url = url,
+            title = title,
+            currentVideoIndex = safeIndex,
+            totalVideos = totalVideos,
+            currentVideoId = currentVideoId,
+            currentVideoTitle = currentVideoTitle,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val currentList = _lecturePlaylists.value.toMutableList()
+        val replaceTargetId = originalPlaylistId ?: playlistId
+        val existingIdx = currentList.indexOfFirst { it.playlistId == replaceTargetId }
+        if (existingIdx >= 0) {
+            currentList[existingIdx] = newItem
+        } else {
+            val dupIdx = currentList.indexOfFirst { it.playlistId == playlistId }
+            if (dupIdx >= 0) currentList[dupIdx] = newItem
+            else currentList.add(newItem)
+        }
+
+        applyLecturePlaylistsState(currentList, playlistId, persistAndSync = true)
+
+        if (currentVideoId.isNullOrBlank() || currentVideoTitle.isNullOrBlank()) {
+            refreshCurrentVideoInfo(playlistId, safeIndex)
+        }
+    }
+
+    fun removeLecturePlaylist(playlistId: String) {
+        val remaining = _lecturePlaylists.value.filterNot { it.playlistId == playlistId }
+        val nextActiveId = if (_lecturePlaylistId.value == playlistId) {
+            remaining.firstOrNull()?.playlistId
+        } else {
+            _lecturePlaylistId.value
+        }
+        _isFetchingCurrentVideoInfo.value = false
+        applyLecturePlaylistsState(remaining, nextActiveId, persistAndSync = true)
+        val nextActive = remaining.find { it.playlistId == nextActiveId }
+        if (nextActive != null && (nextActive.currentVideoId.isNullOrBlank() || nextActive.currentVideoTitle.isNullOrBlank())) {
+            refreshCurrentVideoInfo(nextActive.playlistId, nextActive.currentVideoIndex)
+        }
+    }
+
+    fun clearLecturePlaylist() {
+        _isFetchingCurrentVideoInfo.value = false
+        applyLecturePlaylistsState(emptyList(), null, persistAndSync = true)
+    }
+
+    fun setLectureVideoIndex(index: Int) {
+        val safe = index.coerceAtLeast(1)
+        val activeId = _lecturePlaylistId.value ?: return
+        val updated = _lecturePlaylists.value.map { item ->
+            if (item.playlistId == activeId) {
+                item.copy(
+                    currentVideoIndex = safe,
+                    currentVideoId = null,
+                    currentVideoTitle = null,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            } else item
+        }
+        applyLecturePlaylistsState(updated, activeId, persistAndSync = true)
+        refreshCurrentVideoInfo(activeId, safe)
+    }
+
+    fun incrementLectureVideoIndex() {
+        val next = _lectureCurrentVideoIndex.value + 1
+        setLectureVideoIndex(next)
+    }
+
+    fun decrementLectureVideoIndex() {
+        val prev = (_lectureCurrentVideoIndex.value - 1).coerceAtLeast(1)
+        setLectureVideoIndex(prev)
+    }
+
+    // Strong Maya Attack Shelter YouTube Playlists (supports multiple playlists)
+    private val initialMayaPlaylists = awarenessPreferences?.getMayaPlaylists() ?: emptyList()
+    private val initialActiveMayaPlaylist = initialMayaPlaylists.find {
+        it.playlistId == awarenessPreferences?.activeMayaPlaylistId
+    } ?: initialMayaPlaylists.firstOrNull()
+
+    private val _mayaPlaylists = MutableStateFlow(initialMayaPlaylists)
+    val mayaPlaylists: StateFlow<List<LecturePlaylistItem>> = _mayaPlaylists.asStateFlow()
+
+    private val _mayaPlaylistUrl = MutableStateFlow(initialActiveMayaPlaylist?.url)
+    val mayaPlaylistUrl: StateFlow<String?> = _mayaPlaylistUrl.asStateFlow()
+
+    private val _mayaPlaylistId = MutableStateFlow(initialActiveMayaPlaylist?.playlistId)
+    val mayaPlaylistId: StateFlow<String?> = _mayaPlaylistId.asStateFlow()
+
+    private val _mayaPlaylistTitle = MutableStateFlow(initialActiveMayaPlaylist?.title)
+    val mayaPlaylistTitle: StateFlow<String?> = _mayaPlaylistTitle.asStateFlow()
+
+    private val _mayaCurrentVideoIndex = MutableStateFlow(initialActiveMayaPlaylist?.currentVideoIndex ?: 1)
+    val mayaCurrentVideoIndex: StateFlow<Int> = _mayaCurrentVideoIndex.asStateFlow()
+
+    private val _mayaCurrentVideoId = MutableStateFlow(initialActiveMayaPlaylist?.currentVideoId)
+    val mayaCurrentVideoId: StateFlow<String?> = _mayaCurrentVideoId.asStateFlow()
+
+    private val _mayaCurrentVideoTitle = MutableStateFlow(initialActiveMayaPlaylist?.currentVideoTitle)
+    val mayaCurrentVideoTitle: StateFlow<String?> = _mayaCurrentVideoTitle.asStateFlow()
+
+    private val _isFetchingMayaVideoInfo = MutableStateFlow(false)
+    val isFetchingMayaVideoInfo: StateFlow<Boolean> = _isFetchingMayaVideoInfo.asStateFlow()
+
+    private val _mayaTotalVideos = MutableStateFlow(initialActiveMayaPlaylist?.totalVideos)
+    val mayaTotalVideos: StateFlow<Int?> = _mayaTotalVideos.asStateFlow()
+
+    private fun applyMayaPlaylistsState(
+        playlists: List<LecturePlaylistItem>,
+        activePlaylistId: String?,
+        persistAndSync: Boolean = true
+    ) {
+        val cleanList = playlists.distinctBy { it.playlistId }
+        val active = cleanList.find { it.playlistId == activePlaylistId } ?: cleanList.firstOrNull()
+
+        _mayaPlaylists.value = cleanList
+        _mayaPlaylistUrl.value = active?.url
+        _mayaPlaylistId.value = active?.playlistId
+        _mayaPlaylistTitle.value = active?.title
+        _mayaCurrentVideoIndex.value = active?.currentVideoIndex ?: 1
+        _mayaCurrentVideoId.value = active?.currentVideoId
+        _mayaCurrentVideoTitle.value = active?.currentVideoTitle
+        _mayaTotalVideos.value = active?.totalVideos
+
+        if (persistAndSync) {
+            if (cleanList.isEmpty()) {
+                awarenessPreferences?.clearMayaPlaylists()
+                repository.firestoreSync?.deleteMayaPlaylistsFromCloud()
+            } else {
+                awarenessPreferences?.saveMayaPlaylists(cleanList, active?.playlistId)
+                repository.firestoreSync?.syncMayaPlaylistsToCloud(
+                    playlists = cleanList,
+                    activePlaylistId = active?.playlistId
+                )
+            }
+        }
+    }
+
+    private fun refreshMayaVideoInfo(playlistId: String?, targetIndex: Int) {
+        val cleanId = playlistId?.trim()
+        if (cleanId.isNullOrBlank()) return
+        val safeTarget = targetIndex.coerceAtLeast(1)
+        val targetUrl = _mayaPlaylists.value.find { it.playlistId == cleanId }?.url
+            ?: _mayaPlaylistUrl.value
+
+        viewModelScope.launch {
+            _isFetchingMayaVideoInfo.value = true
+            try {
+                val info = PlaylistSourceHelper.fetchVideoInfo(targetUrl, cleanId, safeTarget)
+                if (info != null) {
+                    val updatedList = _mayaPlaylists.value.map { item ->
+                        if (item.playlistId == cleanId && item.currentVideoIndex == safeTarget) {
+                            item.copy(
+                                title = item.title?.takeIf { it.isNotBlank() } ?: info.playlistTitle,
+                                totalVideos = info.totalVideos ?: item.totalVideos,
+                                currentVideoId = info.videoId ?: item.currentVideoId,
+                                currentVideoTitle = info.videoTitle ?: item.currentVideoTitle,
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                        } else item
+                    }
+                    if (updatedList.isNotEmpty()) {
+                        val activeId = _mayaPlaylistId.value
+                        applyMayaPlaylistsState(updatedList, activeId, persistAndSync = true)
+                    }
+                }
+            } finally {
+                if (_mayaPlaylistId.value == cleanId && _mayaCurrentVideoIndex.value == safeTarget) {
+                    _isFetchingMayaVideoInfo.value = false
+                }
+            }
+        }
+    }
+
+    fun selectMayaPlaylist(playlistId: String) {
+        val target = _mayaPlaylists.value.find { it.playlistId == playlistId } ?: return
+        applyMayaPlaylistsState(_mayaPlaylists.value, target.playlistId, persistAndSync = true)
+        if (target.currentVideoId.isNullOrBlank() || target.currentVideoTitle.isNullOrBlank()) {
+            refreshMayaVideoInfo(target.playlistId, target.currentVideoIndex)
+        }
+    }
+
+    fun configureMayaPlaylist(
+        url: String,
+        playlistId: String,
+        title: String?,
+        startIndex: Int,
+        totalVideos: Int?,
+        currentVideoId: String? = null,
+        currentVideoTitle: String? = null,
+        originalPlaylistId: String? = null
+    ) {
+        val safeIndex = startIndex.coerceAtLeast(1)
+        val newItem = LecturePlaylistItem(
+            playlistId = playlistId,
+            url = url,
+            title = title,
+            currentVideoIndex = safeIndex,
+            totalVideos = totalVideos,
+            currentVideoId = currentVideoId,
+            currentVideoTitle = currentVideoTitle,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val currentList = _mayaPlaylists.value.toMutableList()
+        val replaceTargetId = originalPlaylistId ?: playlistId
+        val existingIdx = currentList.indexOfFirst { it.playlistId == replaceTargetId }
+        if (existingIdx >= 0) {
+            currentList[existingIdx] = newItem
+        } else {
+            val dupIdx = currentList.indexOfFirst { it.playlistId == playlistId }
+            if (dupIdx >= 0) currentList[dupIdx] = newItem
+            else currentList.add(newItem)
+        }
+
+        applyMayaPlaylistsState(currentList, playlistId, persistAndSync = true)
+
+        if (currentVideoId.isNullOrBlank() || currentVideoTitle.isNullOrBlank()) {
+            refreshMayaVideoInfo(playlistId, safeIndex)
+        }
+    }
+
+    fun removeMayaPlaylist(playlistId: String) {
+        val remaining = _mayaPlaylists.value.filterNot { it.playlistId == playlistId }
+        val nextActiveId = if (_mayaPlaylistId.value == playlistId) {
+            remaining.firstOrNull()?.playlistId
+        } else {
+            _mayaPlaylistId.value
+        }
+        _isFetchingMayaVideoInfo.value = false
+        applyMayaPlaylistsState(remaining, nextActiveId, persistAndSync = true)
+        val nextActive = remaining.find { it.playlistId == nextActiveId }
+        if (nextActive != null && (nextActive.currentVideoId.isNullOrBlank() || nextActive.currentVideoTitle.isNullOrBlank())) {
+            refreshMayaVideoInfo(nextActive.playlistId, nextActive.currentVideoIndex)
+        }
+    }
+
+    fun clearMayaPlaylist() {
+        _isFetchingMayaVideoInfo.value = false
+        applyMayaPlaylistsState(emptyList(), null, persistAndSync = true)
+    }
+
+    fun setMayaVideoIndex(index: Int) {
+        val safe = index.coerceAtLeast(1)
+        val activeId = _mayaPlaylistId.value ?: return
+        val updated = _mayaPlaylists.value.map { item ->
+            if (item.playlistId == activeId) {
+                item.copy(
+                    currentVideoIndex = safe,
+                    currentVideoId = null,
+                    currentVideoTitle = null,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            } else item
+        }
+        applyMayaPlaylistsState(updated, activeId, persistAndSync = true)
+        refreshMayaVideoInfo(activeId, safe)
+    }
+
+    fun incrementMayaVideoIndex() {
+        val next = _mayaCurrentVideoIndex.value + 1
+        setMayaVideoIndex(next)
+    }
+
+    fun decrementMayaVideoIndex() {
+        val prev = (_mayaCurrentVideoIndex.value - 1).coerceAtLeast(1)
+        setMayaVideoIndex(prev)
+    }
+
+    // Chanted 16 Rounds Google Drive Playlists (supports multiple playlists)
+    private val initialChantedPlaylists = awarenessPreferences?.getChantedPlaylists() ?: emptyList()
+    private val initialActiveChantedPlaylist = initialChantedPlaylists.find {
+        it.playlistId == awarenessPreferences?.activeChantedPlaylistId
+    } ?: initialChantedPlaylists.firstOrNull()
+
+    private val _chantedPlaylists = MutableStateFlow(initialChantedPlaylists)
+    val chantedPlaylists: StateFlow<List<LecturePlaylistItem>> = _chantedPlaylists.asStateFlow()
+
+    private val _chantedPlaylistUrl = MutableStateFlow(initialActiveChantedPlaylist?.url)
+    val chantedPlaylistUrl: StateFlow<String?> = _chantedPlaylistUrl.asStateFlow()
+
+    private val _chantedPlaylistId = MutableStateFlow(initialActiveChantedPlaylist?.playlistId)
+    val chantedPlaylistId: StateFlow<String?> = _chantedPlaylistId.asStateFlow()
+
+    private val _chantedPlaylistTitle = MutableStateFlow(initialActiveChantedPlaylist?.title)
+    val chantedPlaylistTitle: StateFlow<String?> = _chantedPlaylistTitle.asStateFlow()
+
+    private val _chantedCurrentVideoIndex = MutableStateFlow(initialActiveChantedPlaylist?.currentVideoIndex ?: 1)
+    val chantedCurrentVideoIndex: StateFlow<Int> = _chantedCurrentVideoIndex.asStateFlow()
+
+    private val _chantedCurrentVideoId = MutableStateFlow(initialActiveChantedPlaylist?.currentVideoId)
+    val chantedCurrentVideoId: StateFlow<String?> = _chantedCurrentVideoId.asStateFlow()
+
+    private val _chantedCurrentVideoTitle = MutableStateFlow(initialActiveChantedPlaylist?.currentVideoTitle)
+    val chantedCurrentVideoTitle: StateFlow<String?> = _chantedCurrentVideoTitle.asStateFlow()
+
+    private val _isFetchingChantedVideoInfo = MutableStateFlow(false)
+    val isFetchingChantedVideoInfo: StateFlow<Boolean> = _isFetchingChantedVideoInfo.asStateFlow()
+
+    private val _chantedTotalVideos = MutableStateFlow(initialActiveChantedPlaylist?.totalVideos)
+    val chantedTotalVideos: StateFlow<Int?> = _chantedTotalVideos.asStateFlow()
+
+    private fun applyChantedPlaylistsState(
+        playlists: List<LecturePlaylistItem>,
+        activePlaylistId: String?,
+        persistAndSync: Boolean = true
+    ) {
+        val cleanList = playlists.distinctBy { it.playlistId }
+        val active = cleanList.find { it.playlistId == activePlaylistId } ?: cleanList.firstOrNull()
+
+        _chantedPlaylists.value = cleanList
+        _chantedPlaylistUrl.value = active?.url
+        _chantedPlaylistId.value = active?.playlistId
+        _chantedPlaylistTitle.value = active?.title
+        _chantedCurrentVideoIndex.value = active?.currentVideoIndex ?: 1
+        _chantedCurrentVideoId.value = active?.currentVideoId
+        _chantedCurrentVideoTitle.value = active?.currentVideoTitle
+        _chantedTotalVideos.value = active?.totalVideos
+
+        if (persistAndSync) {
+            if (cleanList.isEmpty()) {
+                awarenessPreferences?.clearChantedPlaylists()
+                repository.firestoreSync?.deleteChantedPlaylistsFromCloud()
+            } else {
+                awarenessPreferences?.saveChantedPlaylists(cleanList, active?.playlistId)
+                repository.firestoreSync?.syncChantedPlaylistsToCloud(
+                    playlists = cleanList,
+                    activePlaylistId = active?.playlistId,
+                    lastAdvancedDate = awarenessPreferences?.chantedLastAdvancedDate,
+                    lastAdvancedPlaylistId = awarenessPreferences?.chantedLastAdvancedPlaylistId
+                )
+            }
+        }
+    }
+
+    private fun refreshChantedVideoInfo(playlistId: String?, playlistUrl: String?, targetIndex: Int) {
+        val cleanId = playlistId?.trim()
+        if (cleanId.isNullOrBlank()) return
+        val targetUrl = playlistUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: _chantedPlaylists.value.find { it.playlistId == cleanId }?.url
+            ?: _chantedPlaylistUrl.value
+        val safeTarget = targetIndex.coerceAtLeast(1)
+
+        viewModelScope.launch {
+            _isFetchingChantedVideoInfo.value = true
+            try {
+                val info = PlaylistSourceHelper.fetchVideoInfo(targetUrl, cleanId, safeTarget)
+                if (info != null) {
+                    val updatedList = _chantedPlaylists.value.map { item ->
+                        if (item.playlistId == cleanId && item.currentVideoIndex == safeTarget) {
+                            item.copy(
+                                title = item.title?.takeIf { it.isNotBlank() } ?: info.playlistTitle,
+                                totalVideos = info.totalVideos ?: item.totalVideos,
+                                currentVideoId = info.videoId ?: item.currentVideoId,
+                                currentVideoTitle = info.videoTitle ?: item.currentVideoTitle,
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                        } else item
+                    }
+                    if (updatedList.isNotEmpty()) {
+                        val activeId = _chantedPlaylistId.value
+                        applyChantedPlaylistsState(updatedList, activeId, persistAndSync = true)
+                    }
+                }
+            } finally {
+                if (_chantedPlaylistId.value == cleanId && _chantedCurrentVideoIndex.value == safeTarget) {
+                    _isFetchingChantedVideoInfo.value = false
+                }
+            }
+        }
+    }
+
+    fun selectChantedPlaylist(playlistId: String) {
+        val target = _chantedPlaylists.value.find { it.playlistId == playlistId } ?: return
+        applyChantedPlaylistsState(_chantedPlaylists.value, target.playlistId, persistAndSync = true)
+        if (target.currentVideoId.isNullOrBlank() || target.currentVideoTitle.isNullOrBlank()) {
+            refreshChantedVideoInfo(target.playlistId, target.url, target.currentVideoIndex)
+        }
+    }
+
+    fun configureChantedPlaylist(
+        url: String,
+        playlistId: String,
+        title: String?,
+        startIndex: Int,
+        totalVideos: Int?,
+        currentVideoId: String? = null,
+        currentVideoTitle: String? = null,
+        originalPlaylistId: String? = null
+    ) {
+        val safeIndex = startIndex.coerceAtLeast(1)
+        val newItem = LecturePlaylistItem(
+            playlistId = playlistId,
+            url = url,
+            title = title,
+            currentVideoIndex = safeIndex,
+            totalVideos = totalVideos,
+            currentVideoId = currentVideoId,
+            currentVideoTitle = currentVideoTitle,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val currentList = _chantedPlaylists.value.toMutableList()
+        val replaceTargetId = originalPlaylistId ?: playlistId
+        val existingIdx = currentList.indexOfFirst { it.playlistId == replaceTargetId }
+        if (existingIdx >= 0) {
+            currentList[existingIdx] = newItem
+        } else {
+            val dupIdx = currentList.indexOfFirst { it.playlistId == playlistId }
+            if (dupIdx >= 0) currentList[dupIdx] = newItem
+            else currentList.add(newItem)
+        }
+
+        applyChantedPlaylistsState(currentList, playlistId, persistAndSync = true)
+
+        if (currentVideoId.isNullOrBlank() || currentVideoTitle.isNullOrBlank()) {
+            refreshChantedVideoInfo(playlistId, url, safeIndex)
+        }
+    }
+
+    fun removeChantedPlaylist(playlistId: String) {
+        val remaining = _chantedPlaylists.value.filterNot { it.playlistId == playlistId }
+        val nextActiveId = if (_chantedPlaylistId.value == playlistId) {
+            remaining.firstOrNull()?.playlistId
+        } else {
+            _chantedPlaylistId.value
+        }
+        _isFetchingChantedVideoInfo.value = false
+        applyChantedPlaylistsState(remaining, nextActiveId, persistAndSync = true)
+        val nextActive = remaining.find { it.playlistId == nextActiveId }
+        if (nextActive != null && (nextActive.currentVideoId.isNullOrBlank() || nextActive.currentVideoTitle.isNullOrBlank())) {
+            refreshChantedVideoInfo(nextActive.playlistId, nextActive.url, nextActive.currentVideoIndex)
+        }
+    }
+
+    fun clearChantedPlaylist() {
+        _isFetchingChantedVideoInfo.value = false
+        applyChantedPlaylistsState(emptyList(), null, persistAndSync = true)
+    }
+
+    fun setChantedVideoIndex(index: Int) {
+        val safe = index.coerceAtLeast(1)
+        val activeId = _chantedPlaylistId.value ?: return
+        val activeItem = _chantedPlaylists.value.find { it.playlistId == activeId } ?: return
+        val updated = _chantedPlaylists.value.map { item ->
+            if (item.playlistId == activeId) {
+                item.copy(
+                    currentVideoIndex = safe,
+                    currentVideoId = null,
+                    currentVideoTitle = null,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            } else item
+        }
+        applyChantedPlaylistsState(updated, activeId, persistAndSync = true)
+        refreshChantedVideoInfo(activeId, activeItem.url, safe)
+    }
+
+    fun incrementChantedVideoIndex() {
+        val next = _chantedCurrentVideoIndex.value + 1
+        setChantedVideoIndex(next)
+    }
+
+    fun decrementChantedVideoIndex() {
+        val prev = (_chantedCurrentVideoIndex.value - 1).coerceAtLeast(1)
+        setChantedVideoIndex(prev)
     }
 
     private var lastKnownTodayDate: String = dateFormat.format(Date())
@@ -147,8 +830,14 @@ class DailyTrackerViewModel(
     private val _selectedPeriod = MutableStateFlow(PeriodFilter.THIS_WEEK)
     val selectedPeriod: StateFlow<PeriodFilter> = _selectedPeriod.asStateFlow()
 
+    private val _customDateRange = MutableStateFlow(CustomDateRange(lastNDays = 10))
+    val customDateRange: StateFlow<CustomDateRange> = _customDateRange.asStateFlow()
+
     private val _currentTickerTimeMillis = MutableStateFlow(System.currentTimeMillis())
     val currentTickerTimeMillis: StateFlow<Long> = _currentTickerTimeMillis.asStateFlow()
+
+    private val _isNightSleepWindow = MutableStateFlow(TimerHelpers.isNightSleepWindow(System.currentTimeMillis()))
+    val isNightSleepWindow: StateFlow<Boolean> = _isNightSleepWindow.asStateFlow()
 
     // Book Library Streams
     val allBooks: StateFlow<List<BookEntity>> = repository.observeAllBooks()
@@ -156,18 +845,23 @@ class DailyTrackerViewModel(
 
     val currentlyReadingBooks: StateFlow<List<BookEntity>> = allBooks
         .map { books -> books.filter { it.status == BookStatus.READING } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _selectedBookForSession = MutableStateFlow<BookEntity?>(null)
     val selectedBookForSession: StateFlow<BookEntity?> = _selectedBookForSession.asStateFlow()
 
     fun selectBookForSession(book: BookEntity?) {
-        _selectedBookForSession.value = book
-        layoutPreferences?.saveSelectedBookId(book?.id)
-        repository.firestoreSync?.syncSelectedTimerBook(book?.id, book?.title)
-        if (book != null && book.status == BookStatus.NOT_READ) {
+        val resolvedBook = book
+            ?: _selectedBookForSession.value?.takeIf { selected ->
+                allBooks.value.any { it.id == selected.id && it.status == BookStatus.READING }
+            }
+            ?: allBooks.value.firstOrNull { it.status == BookStatus.READING }
+        _selectedBookForSession.value = resolvedBook
+        layoutPreferences?.saveSelectedBookId(resolvedBook?.id)
+        repository.firestoreSync?.syncSelectedTimerBook(resolvedBook?.id, resolvedBook?.title)
+        if (resolvedBook != null && resolvedBook.status == BookStatus.NOT_READ) {
             viewModelScope.launch {
-                repository.markBookAsReading(book.id)
+                repository.markBookAsReading(resolvedBook.id)
             }
         }
     }
@@ -176,12 +870,17 @@ class DailyTrackerViewModel(
         val savedId = layoutPreferences?.getSelectedBookId()
         if (savedId != null && savedId > 0) {
             val direct = repository.getBookById(savedId)
-            if (direct != null) {
+            if (direct != null && direct.status != BookStatus.COMPLETED) {
                 _selectedBookForSession.value = direct
                 return direct
             }
         }
-        return null
+        val fallbackReading = allBooks.value.firstOrNull { it.status == BookStatus.READING }
+        if (fallbackReading != null) {
+            _selectedBookForSession.value = fallbackReading
+            layoutPreferences?.saveSelectedBookId(fallbackReading.id)
+        }
+        return fallbackReading
     }
 
     val activeSessions: StateFlow<List<ActivitySession>> = repository.observeActiveSessions()
@@ -203,14 +902,6 @@ class DailyTrackerViewModel(
 
     val allSummariesWithNotes: StateFlow<List<DailySummary>> = repository.observeAllSummariesWithNotes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val latestPreviousNotesCandidate: StateFlow<Pair<String, String>?> = _selectedDateKey
-        .flatMapLatest { dateKey ->
-            flow {
-                emit(repository.getLatestPreviousNotes(dateKey))
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     // Checklist streams
     val allChecklistItems: StateFlow<List<ChecklistItem>> = repository.observeChecklistItems()
@@ -238,20 +929,45 @@ class DailyTrackerViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Consolidated report calculation derived from all records & selected period
+    // Consolidated report calculation derived from all records, checklist items & selected duration
     val consolidatedReport: StateFlow<ConsolidatedReport> = combine(
-        _selectedPeriod,
+        combine(_selectedPeriod, _customDateRange) { period, custom -> period to custom },
         allSessions,
-        allSummaries
-    ) { period, sessions, summaries ->
-        computeConsolidatedReport(period, sessions, summaries)
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        ConsolidatedReport(PeriodFilter.THIS_WEEK, 0.0, 0, 0.0, 0, 0, 0, 0, 0, emptyList())
-    )
+        allSummaries,
+        allChecklistItems,
+        allChecklistCompletions
+    ) { (period, custom), sessions, summaries, checklistItems, checklistCompletions ->
+        AnalyticsHelper.buildConsolidatedReport(
+            period = period,
+            customRange = custom,
+            sessions = sessions,
+            summaries = summaries,
+            checklistTotalCount = checklistItems.size,
+            checklistCompletions = checklistCompletions
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            ConsolidatedReport(
+                period = PeriodFilter.THIS_WEEK,
+                averageSleepMinutes = 0.0,
+                totalSleepMinutes = 0,
+                averageReadingMinutes = 0.0,
+                totalReadingMinutes = 0,
+                lectureWatchedDays = 0,
+                chanted16RoundsDays = 0,
+                mayaAttackDays = 0,
+                totalDays = 0,
+                consistencyPercentage = 0,
+                chantedConsistencyPercentage = 0,
+                dailyItems = emptyList()
+            )
+        )
 
     init {
+        awarenessPreferences?.registerPreferenceChangeListener(awarenessPrefsListener)
+
         // Seed initial checklist items (Chanting) if database is empty
         viewModelScope.launch {
             repository.seedDefaultChecklistItemsIfEmpty()
@@ -262,11 +978,17 @@ class DailyTrackerViewModel(
             repository.seedDefaultBooksIfEmpty()
         }
 
-        // Ticker coroutine updating current time every second for live timer display and midnight rollover
+        // Ticker coroutine updating live timer display only while an active timer runs, plus midnight/window checks
         viewModelScope.launch {
             while (isActive) {
                 val now = System.currentTimeMillis()
-                _currentTickerTimeMillis.value = now
+                if (activeSessions.value.isNotEmpty()) {
+                    _currentTickerTimeMillis.value = now
+                }
+                val nightNow = TimerHelpers.isNightSleepWindow(now)
+                if (_isNightSleepWindow.value != nightNow) {
+                    _isNightSleepWindow.value = nightNow
+                }
                 val currentToday = dateFormat.format(Date(now))
                 
                 // Only trigger rollover if a real calendar day change (midnight) occurred
@@ -275,17 +997,10 @@ class DailyTrackerViewModel(
                     lastKnownTodayDate = currentToday
                     if (wasViewingPreviousToday && !isUserExplicitlyViewingPastDate) {
                         _selectedDateKey.value = currentToday
-                        checkAndApplyCarryForwardIfEmpty(currentToday)
                     }
                 }
                 delay(1000L)
             }
-        }
-
-        // Auto carry-forward notes from previous day if Today's note is empty
-        viewModelScope.launch {
-            delay(400L)
-            checkAndApplyCarryForwardIfEmpty()
         }
 
         // Real-time Firestore cloud sync when logged in
@@ -299,21 +1014,27 @@ class DailyTrackerViewModel(
             }
         }
 
-        // Restore and maintain persisted book selection for reading timer tag
+        // Restore and maintain persisted book selection for reading timer tag (compulsory when any book is READING)
         viewModelScope.launch {
             restoreSelectedBook()
             repository.observeAllBooks().collect { books ->
+                val readingBooks = books.filter { it.status == BookStatus.READING }
                 val currentSavedId = layoutPreferences?.getSelectedBookId()
                 val currentSelected = _selectedBookForSession.value
                 val targetId = currentSelected?.id ?: currentSavedId
-                if (targetId != null && books.isNotEmpty()) {
-                    val matched = books.find { it.id == targetId }
-                    if (matched != null) {
+                val matched = targetId?.let { id -> readingBooks.find { it.id == id } }
+                    ?: readingBooks.firstOrNull()
+
+                if (matched != null) {
+                    if (_selectedBookForSession.value?.id != matched.id || _selectedBookForSession.value != matched) {
                         _selectedBookForSession.value = matched
-                    } else if (currentSelected != null) {
-                        _selectedBookForSession.value = null
-                        layoutPreferences?.saveSelectedBookId(null)
                     }
+                    if (currentSavedId != matched.id) {
+                        layoutPreferences?.saveSelectedBookId(matched.id)
+                    }
+                } else if (currentSelected != null) {
+                    _selectedBookForSession.value = null
+                    layoutPreferences?.saveSelectedBookId(null)
                 }
             }
         }
@@ -345,6 +1066,93 @@ class DailyTrackerViewModel(
                 }
             }
         }
+
+        // Real-time multi-device sync for Prabhupada Lecture Playlists
+        viewModelScope.launch {
+            repository.firestoreSync?.cloudLecturePlaylist?.collect { cloudLecture ->
+                if (cloudLecture != null && cloudLecture.playlists.isNotEmpty()) {
+                    applyLecturePlaylistsState(
+                        playlists = cloudLecture.playlists,
+                        activePlaylistId = cloudLecture.activePlaylistId ?: cloudLecture.playlistId,
+                        persistAndSync = false
+                    )
+                    val active = cloudLecture.playlists.find { it.playlistId == (cloudLecture.activePlaylistId ?: cloudLecture.playlistId) }
+                        ?: cloudLecture.playlists.firstOrNull()
+                    if (active != null && (active.currentVideoId.isNullOrBlank() || active.currentVideoTitle.isNullOrBlank())) {
+                        refreshCurrentVideoInfo(active.playlistId, active.currentVideoIndex)
+                    }
+                } else if (cloudLecture == null && (awarenessPreferences?.getLecturePlaylists()?.isEmpty() != false)) {
+                    applyLecturePlaylistsState(emptyList(), null, persistAndSync = false)
+                }
+            }
+        }
+
+        // Proactively resolve video ID & title on startup if active playlist is missing them
+        val activeAtStart = _lecturePlaylists.value.find { it.playlistId == _lecturePlaylistId.value }
+            ?: _lecturePlaylists.value.firstOrNull()
+        if (activeAtStart != null &&
+            (activeAtStart.currentVideoId.isNullOrBlank() || activeAtStart.currentVideoTitle.isNullOrBlank())
+        ) {
+            refreshCurrentVideoInfo(activeAtStart.playlistId, activeAtStart.currentVideoIndex)
+        }
+
+        // Real-time multi-device sync for Strong Maya Attack Shelter Playlists
+        viewModelScope.launch {
+            repository.firestoreSync?.cloudMayaPlaylist?.collect { cloudMaya ->
+                if (cloudMaya != null && cloudMaya.playlists.isNotEmpty()) {
+                    applyMayaPlaylistsState(
+                        playlists = cloudMaya.playlists,
+                        activePlaylistId = cloudMaya.activePlaylistId ?: cloudMaya.playlistId,
+                        persistAndSync = false
+                    )
+                    val active = cloudMaya.playlists.find { it.playlistId == (cloudMaya.activePlaylistId ?: cloudMaya.playlistId) }
+                        ?: cloudMaya.playlists.firstOrNull()
+                    if (active != null && (active.currentVideoId.isNullOrBlank() || active.currentVideoTitle.isNullOrBlank())) {
+                        refreshMayaVideoInfo(active.playlistId, active.currentVideoIndex)
+                    }
+                } else if (cloudMaya == null && (awarenessPreferences?.getMayaPlaylists()?.isEmpty() != false)) {
+                    applyMayaPlaylistsState(emptyList(), null, persistAndSync = false)
+                }
+            }
+        }
+
+        // Proactively resolve Maya video ID & title on startup if active playlist is missing them
+        val activeMayaAtStart = _mayaPlaylists.value.find { it.playlistId == _mayaPlaylistId.value }
+            ?: _mayaPlaylists.value.firstOrNull()
+        if (activeMayaAtStart != null &&
+            (activeMayaAtStart.currentVideoId.isNullOrBlank() || activeMayaAtStart.currentVideoTitle.isNullOrBlank())
+        ) {
+            refreshMayaVideoInfo(activeMayaAtStart.playlistId, activeMayaAtStart.currentVideoIndex)
+        }
+
+        // Real-time multi-device sync for Chanted 16 Rounds Google Drive Playlists
+        viewModelScope.launch {
+            repository.firestoreSync?.cloudChantedPlaylist?.collect { cloudChanted ->
+                if (cloudChanted != null && cloudChanted.playlists.isNotEmpty()) {
+                    applyChantedPlaylistsState(
+                        playlists = cloudChanted.playlists,
+                        activePlaylistId = cloudChanted.activePlaylistId ?: cloudChanted.playlistId,
+                        persistAndSync = false
+                    )
+                    val active = cloudChanted.playlists.find { it.playlistId == (cloudChanted.activePlaylistId ?: cloudChanted.playlistId) }
+                        ?: cloudChanted.playlists.firstOrNull()
+                    if (active != null && (active.currentVideoId.isNullOrBlank() || active.currentVideoTitle.isNullOrBlank())) {
+                        refreshChantedVideoInfo(active.playlistId, active.url, active.currentVideoIndex)
+                    }
+                } else if (cloudChanted == null && (awarenessPreferences?.getChantedPlaylists()?.isEmpty() != false)) {
+                    applyChantedPlaylistsState(emptyList(), null, persistAndSync = false)
+                }
+            }
+        }
+
+        // Proactively resolve active Google Drive video ID & title on startup if missing
+        val activeChantedAtStart = _chantedPlaylists.value.find { it.playlistId == _chantedPlaylistId.value }
+            ?: _chantedPlaylists.value.firstOrNull()
+        if (activeChantedAtStart != null &&
+            (activeChantedAtStart.currentVideoId.isNullOrBlank() || activeChantedAtStart.currentVideoTitle.isNullOrBlank())
+        ) {
+            refreshChantedVideoInfo(activeChantedAtStart.playlistId, activeChantedAtStart.url, activeChantedAtStart.currentVideoIndex)
+        }
     }
 
     fun setSelectedDate(dateKey: String) {
@@ -356,6 +1164,21 @@ class DailyTrackerViewModel(
 
     fun setPeriod(period: PeriodFilter) {
         _selectedPeriod.value = period
+    }
+
+    fun setCustomLastNDays(days: Int) {
+        val safeDays = days.coerceIn(1, 365)
+        _customDateRange.value = CustomDateRange(lastNDays = safeDays)
+        _selectedPeriod.value = PeriodFilter.CUSTOM
+    }
+
+    fun setCustomDateRange(startDateKey: String, endDateKey: String) {
+        _customDateRange.value = CustomDateRange(
+            startDateKey = startDateKey,
+            endDateKey = endDateKey,
+            lastNDays = null
+        )
+        _selectedPeriod.value = PeriodFilter.CUSTOM
     }
 
     fun navigateDate(daysDelta: Int) {
@@ -394,6 +1217,7 @@ class DailyTrackerViewModel(
     }
 
     fun checkAndRefreshDateOnResume() {
+        refreshCallInterruptionState()
         val currentToday = dateFormat.format(Date())
         val hasActiveSleep = try {
             kotlinx.coroutines.runBlocking {
@@ -409,7 +1233,6 @@ class DailyTrackerViewModel(
             if ((wasViewingPreviousToday && !isUserExplicitlyViewingPastDate) || hasActiveSleep) {
                 _selectedDateKey.value = currentToday
                 isUserExplicitlyViewingPastDate = false
-                checkAndApplyCarryForwardIfEmpty(currentToday)
             }
         }
     }
@@ -454,16 +1277,103 @@ class DailyTrackerViewModel(
         }
     }
 
-    fun startReadingSession(book: BookEntity? = _selectedBookForSession.value) {
+    fun recordRetroactiveNap(
+        dateKey: String,
+        startMillis: Long,
+        endMillis: Long,
+        durationMinutes: Long,
+        note: String = ""
+    ) {
+        viewModelScope.launch {
+            repository.recordRetroactiveNap(
+                dateKey = dateKey,
+                startMillis = startMillis,
+                endMillis = endMillis,
+                durationMinutes = durationMinutes,
+                note = note
+            )
+        }
+    }
+
+    fun recordWakeUpWithoutTimer(
+        dateKey: String = _selectedDateKey.value,
+        onWakeRecorded: ((wakeTimeStr: String, isBedMissing: Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repository.recordWakeUpWithoutTimer(dateKey)
+            onWakeRecorded?.invoke(result.first, result.second)
+        }
+    }
+
+    fun recordManualBedtime(
+        dateKey: String = _selectedDateKey.value,
+        bedTime: String,
+        onBedtimeRecorded: ((isWakeMissing: Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val isWakeMissing = repository.recordManualBedtime(dateKey, bedTime)
+            onBedtimeRecorded?.invoke(isWakeMissing)
+        }
+    }
+
+    fun startReadingSession(book: BookEntity? = _selectedBookForSession.value, context: Context? = null) {
+        val targetBook = book
+            ?: _selectedBookForSession.value
+            ?: allBooks.value.firstOrNull { it.status == BookStatus.READING }
+            ?: return
+        dismissInterruptedReadingSession(context)
         viewModelScope.launch {
             repository.startSession(
                 activityType = "READING",
                 subType = "READING",
                 dateKey = _selectedDateKey.value,
-                bookId = book?.id,
-                bookTitle = book?.title
+                bookId = targetBook.id,
+                bookTitle = targetBook.title
             )
         }
+    }
+
+    fun continueInterruptedReadingSession(context: Context? = null) {
+        val interrupted = _interruptedReadingSession.value
+            ?: awarenessPreferences?.getInterruptedSession()?.takeIf { it.activityType == "READING" }
+            ?: return
+
+        val matchedBook = interrupted.bookId?.let { id -> allBooks.value.find { it.id == id } }
+            ?: allBooks.value.firstOrNull { it.status == BookStatus.READING }
+
+        if (matchedBook != null) {
+            selectBookForSession(matchedBook)
+        }
+
+        val targetBookId = interrupted.bookId ?: matchedBook?.id
+        val targetBookTitle = interrupted.bookTitle ?: matchedBook?.title
+
+        dismissInterruptedReadingSession(context)
+        viewModelScope.launch {
+            val activeReading = repository.observeActiveSessions().first().any { it.activityType == "READING" }
+            if (!activeReading) {
+                repository.startSession(
+                    activityType = "READING",
+                    subType = "READING",
+                    dateKey = dateFormat.format(Date()),
+                    bookId = targetBookId,
+                    bookTitle = targetBookTitle
+                )
+            }
+        }
+    }
+
+    fun dismissInterruptedReadingSession(context: Context? = null) {
+        awarenessPreferences?.clearInterruptedSession()
+        _interruptedReadingSession.value = null
+        if (context != null) {
+            NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_CALL_PAUSE)
+        }
+    }
+
+    override fun onCleared() {
+        awarenessPreferences?.unregisterPreferenceChangeListener(awarenessPrefsListener)
+        super.onCleared()
     }
 
     // Book Management Actions
@@ -498,8 +1408,10 @@ class DailyTrackerViewModel(
         viewModelScope.launch {
             repository.markBookAsCompleted(id)
             if (_selectedBookForSession.value?.id == id) {
-                _selectedBookForSession.value = null
-                layoutPreferences?.saveSelectedBookId(null)
+                val nextReading = allBooks.value.firstOrNull { it.id != id && it.status == BookStatus.READING }
+                _selectedBookForSession.value = nextReading
+                layoutPreferences?.saveSelectedBookId(nextReading?.id)
+                repository.firestoreSync?.syncSelectedTimerBook(nextReading?.id, nextReading?.title)
             }
         }
     }
@@ -520,8 +1432,10 @@ class DailyTrackerViewModel(
         viewModelScope.launch {
             repository.deleteBook(id)
             if (_selectedBookForSession.value?.id == id) {
-                _selectedBookForSession.value = null
-                layoutPreferences?.saveSelectedBookId(null)
+                val nextReading = allBooks.value.firstOrNull { it.id != id && it.status == BookStatus.READING }
+                _selectedBookForSession.value = nextReading
+                layoutPreferences?.saveSelectedBookId(nextReading?.id)
+                repository.firestoreSync?.syncSelectedTimerBook(nextReading?.id, nextReading?.title)
             }
         }
     }
@@ -543,7 +1457,6 @@ class DailyTrackerViewModel(
             if (_selectedDateKey.value < todayStr) {
                 _selectedDateKey.value = todayStr
                 isUserExplicitlyViewingPastDate = false
-                checkAndApplyCarryForwardIfEmpty(todayStr)
             }
         }
     }
@@ -551,6 +1464,12 @@ class DailyTrackerViewModel(
     fun toggleLectureWatched(watched: Boolean) {
         viewModelScope.launch {
             repository.setLectureWatched(_selectedDateKey.value, watched)
+        }
+    }
+
+    fun toggleChanted16Rounds(chanted: Boolean) {
+        viewModelScope.launch {
+            repository.setChanted16Rounds(_selectedDateKey.value, chanted)
         }
     }
 
@@ -566,6 +1485,12 @@ class DailyTrackerViewModel(
         }
     }
 
+    fun updateSleepSessionTimes(sessionId: Long, startTimeMillis: Long, endTimeMillis: Long?) {
+        viewModelScope.launch {
+            repository.updateSleepSessionTimes(sessionId, startTimeMillis, endTimeMillis)
+        }
+    }
+
     fun deleteSession(sessionId: Long) {
         viewModelScope.launch {
             repository.deleteSession(sessionId)
@@ -576,23 +1501,6 @@ class DailyTrackerViewModel(
         viewModelScope.launch {
             repository.updateDailyNotes(dateKey, notes)
         }
-    }
-
-    fun checkAndApplyCarryForwardIfEmpty(targetDateKey: String = dateFormat.format(Date())) {
-        viewModelScope.launch {
-            val candidate = repository.getLatestPreviousNotes(targetDateKey)
-            if (candidate != null && candidate.second.isNotBlank()) {
-                val current = repository.observeDailySummary(targetDateKey).first()
-                if (current == null || current.notes.isBlank()) {
-                    repository.updateDailyNotes(targetDateKey, candidate.second)
-                }
-            }
-        }
-    }
-
-    fun applyCarryForwardManually() {
-        val candidate = latestPreviousNotesCandidate.value ?: return
-        updateDailyNotes(candidate.second)
     }
 
     // Checklist Operations
@@ -620,93 +1528,7 @@ class DailyTrackerViewModel(
         }
     }
 
-    private fun computeConsolidatedReport(
-        period: PeriodFilter,
-        sessions: List<ActivitySession>,
-        summaries: List<DailySummary>
-    ): ConsolidatedReport {
-        val today = Calendar.getInstance()
-        val startDateCal = Calendar.getInstance()
 
-        when (period) {
-            PeriodFilter.THIS_WEEK -> {
-                startDateCal.add(Calendar.DAY_OF_YEAR, -6) // Last 7 days including today
-            }
-            PeriodFilter.THIS_MONTH -> {
-                startDateCal.set(Calendar.DAY_OF_MONTH, 1) // First day of current month
-            }
-            PeriodFilter.ALL_TIME -> {
-                val allDates = (sessions.map { it.dateKey } + summaries.map { it.dateKey }).sorted()
-                if (allDates.isNotEmpty()) {
-                    try {
-                        val earliest = dateFormat.parse(allDates.first())
-                        if (earliest != null) startDateCal.time = earliest
-                    } catch (_: Exception) {}
-                } else {
-                    startDateCal.add(Calendar.DAY_OF_YEAR, -29)
-                }
-            }
-        }
-
-        val dateList = mutableListOf<String>()
-        val iterateCal = startDateCal.clone() as Calendar
-        while (!iterateCal.after(today)) {
-            dateList.add(dateFormat.format(iterateCal.time))
-            iterateCal.add(Calendar.DAY_OF_YEAR, 1)
-        }
-
-        val summariesByDate = summaries.associateBy { it.dateKey }
-        val sessionsByDate = sessions.groupBy { it.dateKey }
-
-        val dailyItems = dateList.map { dateStr ->
-            val daySessions = sessionsByDate[dateStr] ?: emptyList()
-            val sleepMins = daySessions.filter { it.activityType == "SLEEP" }
-                .sumOf { it.durationMinutes }
-            val readMins = daySessions.filter { it.activityType == "READING" }
-                .sumOf { it.durationMinutes }
-            val lecture = summariesByDate[dateStr]?.prabhupadaLectureWatched ?: false
-            val maya = summariesByDate[dateStr]?.strongMayaAttack ?: false
-
-            val shortLabel = try {
-                val d = dateFormat.parse(dateStr)
-                if (d != null) dayOfWeekFormat.format(d) else dateStr
-            } catch (_: Exception) {
-                dateStr
-            }
-
-            DayReportItem(
-                dateKey = dateStr,
-                displayLabel = shortLabel,
-                sleepMinutes = sleepMins,
-                readingMinutes = readMins,
-                lectureWatched = lecture,
-                strongMayaAttack = maya
-            )
-        }
-
-        val totalSleepMins = dailyItems.sumOf { it.sleepMinutes }
-        val totalReadMins = dailyItems.sumOf { it.readingMinutes }
-        val daysCount = dailyItems.size.coerceAtLeast(1)
-        val lectureDays = dailyItems.count { it.lectureWatched }
-        val mayaDays = dailyItems.count { it.strongMayaAttack }
-
-        val avgSleep = totalSleepMins.toDouble() / daysCount
-        val avgRead = totalReadMins.toDouble() / daysCount
-        val consistency = ((lectureDays.toDouble() / daysCount) * 100).toInt()
-
-        return ConsolidatedReport(
-            period = period,
-            averageSleepMinutes = avgSleep,
-            totalSleepMinutes = totalSleepMins,
-            averageReadingMinutes = avgRead,
-            totalReadingMinutes = totalReadMins,
-            lectureWatchedDays = lectureDays,
-            mayaAttackDays = mayaDays,
-            totalDays = daysCount,
-            consistencyPercentage = consistency,
-            dailyItems = dailyItems
-        )
-    }
 
     fun generateDailyReportText(
         dateKey: String = _selectedDateKey.value,
@@ -729,9 +1551,17 @@ class DailyTrackerViewModel(
         val readRemainMins = totalReadMins % 60
 
         val lectureStatus = if (summary?.prabhupadaLectureWatched == true) "✅ Completed" else "❌ Not yet"
+        val chantedStatus = if (summary?.chanted16Rounds == true) "✅ Completed" else "❌ Not yet"
         val mayaStatus = if (summary?.strongMayaAttack == true) "⚠️ Yes (Faced strong attack)" else "🛡️ No"
-        val wake = summary?.wakeUpTime ?: "Logged via sessions"
-        val bed = summary?.bedTimePreviousNight ?: "Logged via sessions"
+        val nightSleepSession = sleepSessions
+            .filter { it.subType != "NAP" && it.subType != "DAY_NAP" }
+            .maxByOrNull { it.endTimeMillis ?: it.startTimeMillis }
+        val wake = summary?.wakeUpTime?.takeIf { it.isNotBlank() }
+            ?: nightSleepSession?.endTimeMillis?.let { TimerHelpers.formatTime(it) }
+            ?: "Logged via sessions"
+        val bed = summary?.bedTimePreviousNight?.takeIf { it.isNotBlank() }
+            ?: nightSleepSession?.let { TimerHelpers.formatTime(it.startTimeMillis) }
+            ?: "Logged via sessions"
 
         val formattedDate = formatDisplayDate(dateKey)
 
@@ -741,14 +1571,15 @@ class DailyTrackerViewModel(
             appendLine("👤 $userName")
             appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
             appendLine("🛌 Total Sleep: ${sleepHours}h ${sleepRemainMins}m")
-            if (summary?.wakeUpTime != null || summary?.bedTimePreviousNight != null) {
+            if (summary?.wakeUpTime != null || summary?.bedTimePreviousNight != null || nightSleepSession != null) {
                 appendLine("   • Bedtime: $bed | Wake: $wake")
             }
             if (sleepSessions.size > 1) {
                 appendLine("   • Sessions: ${sleepSessions.size} (incl. naps)")
             }
             appendLine("📖 Book Reading: ${readHours}h ${readRemainMins}m (${readingSessions.size} sessions)")
-            appendLine("🎧 Prabhupada Lecture: $lectureStatus")
+            appendLine("📿 Chanting completed at morning: $chantedStatus")
+            appendLine("🎧 Prabhupada Lectures: $lectureStatus")
             appendLine("⚔️ Strong Maya Attack: $mayaStatus")
 
             if (checklist.isNotEmpty()) {
@@ -790,15 +1621,23 @@ class DailyTrackerViewModel(
         val totalReadRemainMins = report.totalReadingMinutes % 60
 
         return buildString {
-            appendLine("📊 Consolidated Sadhana Report (${period.label})")
+            appendLine("📊 Consolidated Sadhana Report (${report.rangeSubtitle})")
             appendLine("👤 $userName | 📅 Across ${report.totalDays} Days")
             appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
-            appendLine("🛌 Sleep Average: ${avgSleepHours}h ${avgSleepRemainMins}m / day")
+            appendLine("🛌 Sleep Average: ${avgSleepHours}h ${avgSleepRemainMins}m / day (${report.sleepTrend.badgeLabel})")
             appendLine("   • Total Sleep: ${totalSleepHours}h ${totalSleepRemainMins}m")
-            appendLine("📖 Reading Average: ${avgReadHours}h ${avgReadRemainMins}m / day")
+            appendLine("📖 Reading Average: ${avgReadHours}h ${avgReadRemainMins}m / day (${report.readingTrend.badgeLabel})")
             appendLine("   • Total Reading: ${totalReadHours}h ${totalReadRemainMins}m")
             appendLine("🎧 Lecture Consistency: ${report.lectureWatchedDays}/${report.totalDays} days (${report.consistencyPercentage}%)")
+            appendLine("📿 Chanting completed at morning: ${report.chanted16RoundsDays}/${report.totalDays} days (${report.chantedConsistencyPercentage}%)")
+            appendLine("✅ Daily Checklist Avg: ${report.averageChecklistPercent}% (${report.checklistTrend.badgeLabel})")
             appendLine("⚔️ Maya Attack Days: ${report.mayaAttackDays}/${report.totalDays} days")
+            val daysSince = report.mayaInsights.daysSinceLastAttack
+            if (daysSince != null) {
+                appendLine("🛡️ Clean Streak: $daysSince days since last attack (${report.mayaInsights.lastAttackDisplay})")
+            } else if (report.mayaInsights.currentCleanStreakDays > 0) {
+                appendLine("🛡️ Clean Streak: ${report.mayaInsights.currentCleanStreakDays} days attack-free")
+            }
             appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
             appendLine("✨ Keep up the steady sadhana! Daily Sadhana Tracker")
         }
@@ -807,11 +1646,12 @@ class DailyTrackerViewModel(
     class Factory(
         private val repository: TrackerRepository,
         private val layoutPreferences: LayoutPreferences? = null,
-        private val authManager: AuthManager? = null
+        private val authManager: AuthManager? = null,
+        private val awarenessPreferences: AwarenessPreferences? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return DailyTrackerViewModel(repository, layoutPreferences, authManager) as T
+            return DailyTrackerViewModel(repository, layoutPreferences, authManager, awarenessPreferences) as T
         }
     }
 }

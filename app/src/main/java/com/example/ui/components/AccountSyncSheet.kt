@@ -246,7 +246,7 @@ fun AccountSyncSheet(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "To access all your data on another Android phone or tablet, install this app on that device and log in with this same Google account (${currentUser.email}). Changes made on either device update in real-time!",
+                                text = "To access all your data on another Android phone or tablet, install this app on that device and log in with this same Google account (${currentUser.email}). Your sadhana logs, reading books, and Prabhupada Lecture playlist sequence will synchronize in real-time!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 18.sp

@@ -17,25 +17,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.WbSunny
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.foundation.clickable
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,13 +64,31 @@ fun SleepSection(
     onDeleteSession: (Long) -> Unit,
     isCurrentDay: Boolean = true,
     onOpenReorder: (() -> Unit)? = null,
-    onOpenRetroactiveSleep: (() -> Unit)? = null
+    onOpenRetroactiveSleep: (() -> Unit)? = null,
+    onOpenRetroactiveNap: (() -> Unit)? = null,
+    onWakeUpWithoutTimer: (() -> Unit)? = null,
+    onOpenManualBedtime: (() -> Unit)? = null,
+    onUpdateSleepSessionTimes: ((sessionId: Long, startMs: Long, endMs: Long?) -> Unit)? = null,
+    isNightTime: Boolean = TimerHelpers.isNightSleepWindow(System.currentTimeMillis())
 ) {
     val haptics = rememberSadhanaHaptics()
-    val sleepSessions = sessions.filter { it.activityType == "SLEEP" }
-    val totalSleepMinutes = sleepSessions.sumOf { it.durationMinutes }
+    val sleepSessions = remember(sessions) { sessions.filter { it.activityType == "SLEEP" } }
+    val totalSleepMinutes = remember(sleepSessions) { sleepSessions.sumOf { it.durationMinutes } }
 
-    var showEditTimesDialog by remember { mutableStateOf(false) }
+    var editingSession by remember { mutableStateOf<ActivitySession?>(null) }
+    var showManualBedtimeDialog by remember { mutableStateOf(false) }
+
+    val sleepStatus = remember(sessions, dailySummary, activeSleepSession, isCurrentDay) {
+        resolveEffectiveSleepStatus(
+            sessions = sessions,
+            dailySummary = dailySummary,
+            activeSleepSession = activeSleepSession,
+            isCurrentDay = isCurrentDay
+        )
+    }
+    val isBedMissing = sleepStatus.isBedMissing
+    val isWakeMissing = sleepStatus.isWakeMissing
+    val isAnySleepTimeMissing = sleepStatus.isAnySleepTimeMissing
 
     Card(
         modifier = Modifier
@@ -159,72 +175,112 @@ fun SleepSection(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Bedtime & Wake up summary strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.NightsStay,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Bed: ${dailySummary?.bedTimePreviousNight ?: "--:--"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.WbSunny,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = Color(0xFFF57C00)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Wake: ${dailySummary?.wakeUpTime ?: "--:--"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = { showEditTimesDialog = true },
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("edit_sleep_times_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Edit bedtime and wake up time",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(14.dp))
 
-            if (isCurrentDay && totalSleepMinutes == 0L && activeSleepSession == null && onOpenRetroactiveSleep != null) {
+            // Prominent banner if yesterday's sleep or today's wakeup time is missing
+            if (isAnySleepTimeMissing) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("missing_sleep_details_banner")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Bedtime,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sleep Details Missing for Today",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = when {
+                                isBedMissing && isWakeMissing -> "Yesterday night sleep time and today morning wake-up time are not recorded."
+                                isBedMissing -> "Yesterday night sleep time was missed. Please record when you went to bed."
+                                else -> "Today morning wake-up time is not recorded. Tap Wake Up or enter your wake-up time."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isBedMissing) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.buttonClick()
+                                        onOpenManualBedtime?.invoke() ?: run { showManualBedtimeDialog = true }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("banner_enter_bedtime_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.NightsStay, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Enter Bedtime", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (isWakeMissing && onWakeUpWithoutTimer != null) {
+                                Button(
+                                    onClick = {
+                                        haptics.timerAction()
+                                        onWakeUpWithoutTimer()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("banner_wakeup_now_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A237E)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.WbSunny, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Wake Up Now", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (isBedMissing && isWakeMissing && onOpenRetroactiveSleep != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.buttonClick()
+                                        onOpenRetroactiveSleep()
+                                    },
+                                    modifier = Modifier.testTag("banner_record_both_button")
+                                ) {
+                                    Text("Record Both Times With Picker", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            } else if (
+                isCurrentDay &&
+                totalSleepMinutes == 0L &&
+                activeSleepSession == null &&
+                sleepSessions.isEmpty() &&
+                dailySummary?.bedTimePreviousNight.isNullOrBlank() &&
+                dailySummary?.wakeUpTime.isNullOrBlank() &&
+                onOpenRetroactiveSleep != null
+            ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
@@ -268,7 +324,78 @@ fun SleepSection(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Action Buttons (Single tap start / wake)
+            // Tracked Sleep List (shown cleanly above the bottom Start/Log controls)
+            if (sleepSessions.isNotEmpty()) {
+                Text(
+                    text = "Tracked Sleep (${sleepSessions.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("tracked_sleep_heading")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                sleepSessions.forEach { session ->
+                    val isNap = session.subType == "NAP" || session.subType == "DAY_NAP"
+                    val label = if (isNap) "Daytime Nap" else "Yesterday Night Sleep"
+                    val startStr = TimerHelpers.formatTime(session.startTimeMillis)
+                    val endStr = session.endTimeMillis?.let { TimerHelpers.formatTime(it) } ?: "In Progress"
+                    val durStr = if (session.isRunning) "Running..." else TimerHelpers.formatMinutes(session.durationMinutes)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "•",
+                                color = Color(0xFF3F51B5),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
+                            Text(
+                                text = "$label: $startStr - $endStr",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = durStr,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF3F51B5)
+                            )
+                            IconButton(
+                                onClick = {
+                                    haptics.buttonClick()
+                                    editingSession = session
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("edit_sleep_session_${session.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit $label session",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // Bottom Action Controls (Start Nap / Start Night Sleep & Forgot Nap anchored at card footer)
             if (activeSleepSession != null) {
                 Button(
                     onClick = {
@@ -295,199 +422,290 @@ fun SleepSection(
                     )
                 }
             } else {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            haptics.timerAction()
-                            onStartSleep(true)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("start_night_sleep_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF3F51B5),
-                            contentColor = Color.White,
-                            disabledContainerColor = Color(0xFF3F51B5).copy(alpha = 0.38f),
-                            disabledContentColor = Color.White.copy(alpha = 0.5f)
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        enabled = isCurrentDay
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Start Night Sleep",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = Color.White
-                        )
+                    // Wake Up button available even if timer wasn't started previous night
+                    if (isCurrentDay && isWakeMissing && onWakeUpWithoutTimer != null) {
+                        Button(
+                            onClick = {
+                                haptics.timerAction()
+                                onWakeUpWithoutTimer()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("wake_up_without_timer_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF1A237E),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.WbSunny, contentDescription = null, tint = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Wake Up (Timer wasn't started)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = Color.White
+                            )
+                        }
                     }
 
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.timerAction()
-                            onStartSleep(false)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("start_nap_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        ),
-                        enabled = isCurrentDay
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Start Nap",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
+                    if (isNightTime) {
+                        Button(
+                            onClick = {
+                                haptics.timerAction()
+                                onStartSleep(true)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("start_night_sleep_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF3F51B5),
+                                contentColor = Color.White,
+                                disabledContainerColor = Color(0xFF3F51B5).copy(alpha = 0.38f),
+                                disabledContentColor = Color.White.copy(alpha = 0.5f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            enabled = isCurrentDay
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NightsStay,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Start Night Sleep",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = Color.White
+                            )
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.timerAction()
+                                onStartSleep(false)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("start_nap_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            enabled = isCurrentDay
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Start Nap",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
-                }
 
-                if (!isCurrentDay) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Sleep tracking is enabled on Today's date",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp
-                    )
-                }
-            }
+                    // Helper chips for missed sleep/nap
+                    if (isCurrentDay) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isBedMissing) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            haptics.buttonClick()
+                                            onOpenManualBedtime?.invoke() ?: run { showManualBedtimeDialog = true }
+                                        }
+                                        .testTag("enter_yesterday_bedtime_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.NightsStay,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Enter Yesterday Bedtime",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
 
-            // Recorded Sleep Sessions List
-            if (sleepSessions.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = "Sleep Sessions Today (${sleepSessions.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                sleepSessions.forEach { session ->
-                    val label = if (session.subType == "NAP") "Daytime Nap" else "Night Sleep"
-                    val startStr = TimerHelpers.formatTime(session.startTimeMillis)
-                    val endStr = session.endTimeMillis?.let { TimerHelpers.formatTime(it) } ?: "In Progress"
-                    val durStr = if (session.isRunning) "Running..." else TimerHelpers.formatMinutes(session.durationMinutes)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "•",
-                                color = Color(0xFF3F51B5),
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(end = 6.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = "$label: $startStr - $endStr",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            if (onOpenRetroactiveNap != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            haptics.buttonClick()
+                                            onOpenRetroactiveNap()
+                                        }
+                                        .testTag("log_missed_nap_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Forgot Nap? + Log Nap",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
                             }
                         }
+                    }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = durStr,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF3F51B5)
-                            )
-                            IconButton(
-                                onClick = { onDeleteSession(session.id) },
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .testTag("delete_sleep_session_${session.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = "Delete session",
-                                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(16.dp)
-                                )
+                    if (!isCurrentDay) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onOpenRetroactiveSleep != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.buttonClick()
+                                        onOpenRetroactiveSleep()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.NightsStay, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("+ Log Night Sleep", fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                            if (onOpenRetroactiveNap != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.buttonClick()
+                                        onOpenRetroactiveNap()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("+ Log Day Nap", fontSize = 11.sp, maxLines = 1)
+                                }
                             }
                         }
+                        Text(
+                            text = "Live sleep timers run on Today; past dates support picker entry",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
                     }
                 }
             }
         }
     }
 
-    if (showEditTimesDialog) {
-        var bedInput by remember { mutableStateOf(dailySummary?.bedTimePreviousNight ?: "") }
-        var wakeInput by remember { mutableStateOf(dailySummary?.wakeUpTime ?: "") }
+    editingSession?.let { targetSession ->
+        EditSleepSessionDialog(
+            session = targetSession,
+            onDismiss = { editingSession = null },
+            onSave = { startMs, endMs ->
+                onUpdateSleepSessionTimes?.invoke(targetSession.id, startMs, endMs)
+                editingSession = null
+            },
+            onDelete = {
+                onDeleteSession(targetSession.id)
+                editingSession = null
+            }
+        )
+    }
 
-        AlertDialog(
-            onDismissRequest = { showEditTimesDialog = false },
-            title = { Text("Edit Bed & Wake Times") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = bedInput,
-                        onValueChange = { bedInput = it },
-                        label = { Text("Bedtime Previous Night (e.g., 10:30 PM)") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("edit_bedtime_input"),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = wakeInput,
-                        onValueChange = { wakeInput = it },
-                        label = { Text("Waking Up Time (e.g., 05:00 AM)") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("edit_waketime_input"),
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onUpdateTimes(bedInput.ifBlank { null }, wakeInput.ifBlank { null })
-                        showEditTimesDialog = false
-                    },
-                    modifier = Modifier.testTag("save_times_button")
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showEditTimesDialog = false },
-                    modifier = Modifier.testTag("cancel_times_button")
-                ) {
-                    Text("Cancel")
-                }
+    if (showManualBedtimeDialog) {
+        ManualBedtimeDialog(
+            onDismiss = { showManualBedtimeDialog = false },
+            onSaveBedtime = { bedStr ->
+                onUpdateTimes(bedStr, dailySummary?.wakeUpTime)
+                showManualBedtimeDialog = false
             }
         )
     }
 }
+
+internal data class EffectiveSleepStatus(
+    val effectiveBedTime: String?,
+    val effectiveWakeTime: String?,
+    val isBedMissing: Boolean,
+    val isWakeMissing: Boolean,
+    val isAnySleepTimeMissing: Boolean
+)
+
+internal fun resolveEffectiveSleepStatus(
+    sessions: List<ActivitySession>,
+    dailySummary: DailySummary?,
+    activeSleepSession: ActivitySession?,
+    isCurrentDay: Boolean
+): EffectiveSleepStatus {
+    val sleepSessions = sessions.filter { it.activityType == "SLEEP" }
+    val nightSleepSessions = sleepSessions.filter { it.subType != "NAP" && it.subType != "DAY_NAP" }
+    val latestNightSleep = nightSleepSessions.maxByOrNull { it.endTimeMillis ?: it.startTimeMillis }
+    val completedNightSleep = nightSleepSessions
+        .filter { !it.isRunning && it.endTimeMillis != null }
+        .maxByOrNull { it.endTimeMillis ?: it.startTimeMillis }
+
+    val effectiveBedTime = dailySummary?.bedTimePreviousNight?.takeIf { it.isNotBlank() }
+        ?: activeSleepSession?.takeIf { it.subType == "NIGHT_SLEEP" }?.let { TimerHelpers.formatTime(it.startTimeMillis) }
+        ?: latestNightSleep?.let { TimerHelpers.formatTime(it.startTimeMillis) }
+
+    val effectiveWakeTime = dailySummary?.wakeUpTime?.takeIf { it.isNotBlank() }
+        ?: completedNightSleep?.endTimeMillis?.let { TimerHelpers.formatTime(it) }
+
+    val isBedMissing = effectiveBedTime.isNullOrBlank()
+    val isWakeMissing = effectiveWakeTime.isNullOrBlank() && activeSleepSession == null
+    val isAnySleepTimeMissing = isCurrentDay && activeSleepSession == null && (isBedMissing || isWakeMissing)
+
+    return EffectiveSleepStatus(
+        effectiveBedTime = effectiveBedTime,
+        effectiveWakeTime = effectiveWakeTime,
+        isBedMissing = isBedMissing,
+        isWakeMissing = isWakeMissing,
+        isAnySleepTimeMissing = isAnySleepTimeMissing
+    )
+}
+

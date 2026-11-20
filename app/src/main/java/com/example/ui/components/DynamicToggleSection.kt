@@ -72,7 +72,7 @@ fun DynamicToggleSection(
     var editingEntry by remember { mutableStateOf<ChecklistEntry?>(null) }
     var itemToDelete by remember { mutableStateOf<ChecklistEntry?>(null) }
 
-    val completedCount = toggleEntries.count { it.isCompleted }
+    val completedCount = remember(toggleEntries) { toggleEntries.count { it.isCompleted } }
     val totalCount = toggleEntries.size
 
     Card(
@@ -112,7 +112,7 @@ fun DynamicToggleSection(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Daily Sadhana Toggles",
+                            text = "Daily Todo",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -132,7 +132,7 @@ fun DynamicToggleSection(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Switch", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Add Todo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     if (onOpenReorder != null) {
@@ -168,7 +168,7 @@ fun DynamicToggleSection(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No custom toggle switches yet. Tap '+ Add Switch' above to create one.",
+                        text = "No daily todos yet. Tap '+ Add Todo' above to create one.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -284,16 +284,16 @@ fun DynamicToggleSection(
         }
     }
 
-    // Add Switch Dialog
+    // Add Todo Dialog
     if (showAddDialog) {
         var newTitle by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text("Add New Toggle Switch", fontWeight = FontWeight.Bold) },
+            title = { Text("Add Daily Todo", fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Text(
-                        text = "Enter switch name (e.g. Mangala Aarti, Deity Worship, Japa Round 16):",
+                        text = "Enter todo name (e.g. Mangala Aarti, Deity Worship, Japa Round 16):",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -301,7 +301,7 @@ fun DynamicToggleSection(
                     OutlinedTextField(
                         value = newTitle,
                         onValueChange = { newTitle = it },
-                        label = { Text("Switch Title") },
+                        label = { Text("Todo Title") },
                         placeholder = { Text("e.g. Mangala Aarti") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("new_toggle_title_input")
@@ -318,7 +318,7 @@ fun DynamicToggleSection(
                     },
                     modifier = Modifier.testTag("confirm_add_toggle_button")
                 ) {
-                    Text("Add Switch")
+                    Text("Add Todo")
                 }
             },
             dismissButton = {
@@ -335,11 +335,11 @@ fun DynamicToggleSection(
 
         AlertDialog(
             onDismissRequest = { editingEntry = null },
-            title = { Text("Edit Toggle Switch", fontWeight = FontWeight.Bold) },
+            title = { Text("Edit Daily Todo", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Update the heading of this switch:",
+                        text = "Update the title of this todo:",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -363,7 +363,7 @@ fun DynamicToggleSection(
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Delete Switch")
+                        Text("Delete Todo")
                     }
                 }
             },
@@ -393,7 +393,7 @@ fun DynamicToggleSection(
         AlertDialog(
             onDismissRequest = { itemToDelete = null },
             title = { Text("Delete '${entry.item.title}'?", fontWeight = FontWeight.Bold) },
-            text = { Text("Are you sure you want to delete this toggle switch?") },
+            text = { Text("Are you sure you want to delete this todo?") },
             confirmButton = {
                 Button(
                     onClick = {

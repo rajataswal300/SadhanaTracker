@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CalendarToday
@@ -78,6 +80,8 @@ import com.example.data.model.ActivitySession
 import com.example.data.model.BookEntity
 import com.example.data.model.ChecklistEntry
 import com.example.data.model.DailySummary
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,8 +99,10 @@ fun PastDaySummaryView(
     onToggleMayaAttack: (Boolean) -> Unit,
     onUpdateTimes: (bedTime: String?, wakeTime: String?) -> Unit,
     onToggleChecklistItem: (itemId: Long, isCompleted: Boolean) -> Unit,
+    onToggleChanted16Rounds: (Boolean) -> Unit = {},
     onUpdateNotes: ((String) -> Unit)? = null,
     onOpenRetroactiveSleep: (() -> Unit)? = null,
+    onOpenRetroactiveNap: (() -> Unit)? = null,
     books: List<BookEntity> = emptyList(),
     onTagSessionBook: (sessionId: Long, book: BookEntity?) -> Unit = { _, _ -> },
     onAddNewBookAndTag: (sessionId: Long, title: String) -> Unit = { _, _ -> }
@@ -110,6 +116,7 @@ fun PastDaySummaryView(
     val totalReadingMinutes = readingSessions.sumOf { it.durationMinutes }
 
     val lectureWatched = dailySummary?.prabhupadaLectureWatched ?: false
+    val chanted16Rounds = dailySummary?.chanted16Rounds ?: false
     val mayaAttack = dailySummary?.strongMayaAttack ?: false
 
     val completedHabits = checklistEntries.filter { it.isCompleted }
@@ -250,8 +257,15 @@ fun PastDaySummaryView(
             title = "Sleep & Rest",
             mainText = TimerHelpers.formatMinutes(totalSleepMinutes),
             subText = buildString {
-                val bed = dailySummary?.bedTimePreviousNight ?: "--"
-                val wake = dailySummary?.wakeUpTime ?: "--"
+                val nightSleep = sleepSessions
+                    .filter { it.subType != "NAP" && it.subType != "DAY_NAP" }
+                    .maxByOrNull { it.endTimeMillis ?: it.startTimeMillis }
+                val bed = dailySummary?.bedTimePreviousNight?.takeIf { it.isNotBlank() }
+                    ?: nightSleep?.let { TimerHelpers.formatTime(it.startTimeMillis) }
+                    ?: "--"
+                val wake = dailySummary?.wakeUpTime?.takeIf { it.isNotBlank() }
+                    ?: nightSleep?.endTimeMillis?.let { TimerHelpers.formatTime(it) }
+                    ?: "--"
                 append("Bedtime: $bed • Wake: $wake")
                 if (sleepSessions.size > 1) {
                     append(" • ${sleepSessions.size} sessions")
@@ -276,6 +290,26 @@ fun PastDaySummaryView(
             }
         }
 
+        if (onOpenRetroactiveNap != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(
+                    onClick = onOpenRetroactiveNap,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("past_day_log_nap_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Log Missed Nap", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
         // Book Reading Summary Card
         PastDayMetricCard(
             title = "Book Reading",
@@ -286,15 +320,27 @@ fun PastDaySummaryView(
             badgeText = "${totalReadingMinutes}m"
         )
 
-        // Prabhupada Lecture Status Card
+        // Prabhupada Lectures Status Card
         PastDayMetricCard(
-            title = "Prabhupada Lecture",
+            title = "Prabhupada Lectures",
             mainText = if (lectureWatched) "Completed" else "Not Watched",
             subText = if (lectureWatched) "Spiritual nourishment received" else "No lecture recorded for this day",
             icon = Icons.Default.Headphones,
             iconTint = if (lectureWatched) Color(0xFF2E7D32) else Color(0xFF757575),
             statusIcon = if (lectureWatched) Icons.Default.CheckCircle else Icons.Default.Close,
             statusColor = if (lectureWatched) Color(0xFF2E7D32) else Color(0xFF757575)
+        )
+
+        // Chanting completed at morning Status Card
+        PastDayMetricCard(
+            title = "Chanting completed at morning",
+            mainText = if (chanted16Rounds) "Completed" else "Not Completed",
+            subText = if (chanted16Rounds) "Morning chanting completed" else "Not marked completed for this day",
+            icon = Icons.Default.CheckCircle,
+            customPainterRes = R.drawable.ic_japamala,
+            iconTint = if (chanted16Rounds) Color(0xFF2E7D32) else Color(0xFFEF6C00),
+            statusIcon = if (chanted16Rounds) Icons.Default.CheckCircle else Icons.Default.Close,
+            statusColor = if (chanted16Rounds) Color(0xFF2E7D32) else Color(0xFF757575)
         )
 
         // Strong Maya Attack Status Card
@@ -308,7 +354,7 @@ fun PastDaySummaryView(
             statusColor = if (mayaAttack) Color(0xFFD32F2F) else Color(0xFF2E7D32)
         )
 
-        // Daily Sadhana Toggles Card
+        // Daily Todo Card
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -345,12 +391,12 @@ fun PastDaySummaryView(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Daily Sadhana Toggles",
+                                text = "Daily Todo",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${completedHabits.size} of $totalHabits toggles completed",
+                                text = "${completedHabits.size} of $totalHabits todos completed",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -380,7 +426,7 @@ fun PastDaySummaryView(
 
                 if (checklistEntries.isEmpty()) {
                     Text(
-                        text = "No custom toggles were tracked on this date.",
+                        text = "No daily todos were tracked on this date.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -668,6 +714,7 @@ fun PastDaySummaryView(
         var editWakeTime by remember { mutableStateOf(dailySummary?.wakeUpTime ?: "") }
         var editNotes by remember { mutableStateOf(dailySummary?.notes ?: "") }
         var editLecture by remember { mutableStateOf(lectureWatched) }
+        var editChanted by remember { mutableStateOf(chanted16Rounds) }
         var editMaya by remember { mutableStateOf(mayaAttack) }
 
         AlertDialog(
@@ -720,7 +767,7 @@ fun PastDaySummaryView(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Prabhupada Lecture", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text("Prabhupada Lectures", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Text(if (editLecture) "Watched" else "Not watched", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
@@ -728,6 +775,26 @@ fun PastDaySummaryView(
                             onCheckedChange = {
                                 haptics.toggleClick()
                                 editLecture = it
+                            },
+                            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF2E7D32))
+                        )
+                    }
+
+                    // Chanting completed at morning Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("Chanting completed at morning", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(if (editChanted) "Completed" else "Not completed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = editChanted,
+                            onCheckedChange = {
+                                haptics.toggleClick()
+                                editChanted = it
                             },
                             colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF2E7D32))
                         )
@@ -755,7 +822,7 @@ fun PastDaySummaryView(
 
                     if (checklistEntries.isNotEmpty()) {
                         HorizontalDivider()
-                        Text("Custom Toggle Switches for this Day:", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                        Text("Daily Todos for this Day:", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                         checklistEntries.forEach { entry ->
                             var checkedState by remember(entry.item.id) { mutableStateOf(entry.isCompleted) }
                             Row(
@@ -817,6 +884,7 @@ fun PastDaySummaryView(
                             editWakeTime.trim().ifBlank { null }
                         )
                         onToggleLecture(editLecture)
+                        onToggleChanted16Rounds(editChanted)
                         onToggleMayaAttack(editMaya)
                         onUpdateNotes?.invoke(editNotes)
                         showEditDialog = false
@@ -875,7 +943,8 @@ fun PastDayMetricCard(
     iconTint: Color,
     badgeText: String? = null,
     statusIcon: ImageVector? = null,
-    statusColor: Color? = null
+    statusColor: Color? = null,
+    customPainterRes: Int? = null
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -901,12 +970,21 @@ fun PastDayMetricCard(
                         .background(iconTint.copy(alpha = 0.12f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (customPainterRes != null) {
+                        Icon(
+                            painter = painterResource(id = customPainterRes),
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {

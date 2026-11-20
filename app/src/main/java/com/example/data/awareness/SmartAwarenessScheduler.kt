@@ -242,4 +242,44 @@ object SmartAwarenessScheduler {
             pendingIntent.cancel()
         }
     }
+
+    suspend fun checkAndTriggerMissedSleepNotificationIfNeeded(context: Context) = withContext(Dispatchers.IO) {
+        val prefs = AwarenessPreferences(context)
+        if (!prefs.isMissedSleepPromptEnabled) return@withContext
+        if (!NotificationHelper.hasNotificationPermission(context)) return@withContext
+
+        try {
+            val db = AppDatabase.getInstance(context)
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+            val todayStr = dateFormat.format(Date())
+
+            val activeSessions = db.activityDao().getActiveSessionsOnce()
+            val isSleepActive = activeSessions.any { it.activityType == "SLEEP" }
+
+            if (isSleepActive) {
+                NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_MISSED_SLEEP)
+                return@withContext
+            }
+
+            val todaySummary = db.activityDao().getDailySummaryOnce(todayStr)
+            val todaySessions = db.activityDao().getSessionsForDateOnce(todayStr)
+            val hasNightSleepSession = todaySessions.any { it.activityType == "SLEEP" && it.subType == "NIGHT_SLEEP" }
+
+            val isBedMissing = todaySummary?.bedTimePreviousNight.isNullOrBlank() && !hasNightSleepSession
+            val isWakeMissing = todaySummary?.wakeUpTime.isNullOrBlank() && !hasNightSleepSession
+
+            if (isBedMissing || isWakeMissing) {
+                NotificationHelper.showMissedSleepMorningNotification(
+                    context = context,
+                    yesterdayDateKey = todayStr,
+                    isBedMissing = isBedMissing,
+                    isWakeMissing = isWakeMissing
+                )
+            } else {
+                NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_MISSED_SLEEP)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error checking missed sleep notification", e)
+        }
+    }
 }

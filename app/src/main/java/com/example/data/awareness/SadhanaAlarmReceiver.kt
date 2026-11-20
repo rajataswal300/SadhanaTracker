@@ -31,8 +31,13 @@ class SadhanaAlarmReceiver : BroadcastReceiver() {
                         val activeSessions = db.activityDao().getActiveSessionsOnce()
                         val isSleepActive = activeSessions.any { it.activityType == "SLEEP" }
 
+                        val tomorrowCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
+                        val tomorrowStr = dateFormat.format(tomorrowCal.time)
                         val todaySessions = db.activityDao().getSessionsForDateOnce(todayStr)
-                        val hasNightSleepStarted = todaySessions.any { it.activityType == "SLEEP" && it.subType == "NIGHT_SLEEP" }
+                        val tomorrowSessions = db.activityDao().getSessionsForDateOnce(tomorrowStr)
+                        val hasNightSleepStarted = (todaySessions + tomorrowSessions).any {
+                            it.activityType == "SLEEP" && it.subType == "NIGHT_SLEEP"
+                        }
 
                         if (!isSleepActive && !hasNightSleepStarted) {
                             val (h, m) = SmartAwarenessScheduler.calculateTypicalBedtime(context)
@@ -46,21 +51,27 @@ class SadhanaAlarmReceiver : BroadcastReceiver() {
                     }
 
                     SmartAwarenessScheduler.ACTION_CHECK_MORNING_MISSED_SLEEP -> {
-                        // Look at yesterday's date to check if night sleep was logged
-                        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-                        val yesterdayStr = dateFormat.format(yesterdayCal.time)
-
                         val activeSessions = db.activityDao().getActiveSessionsOnce()
                         val isSleepActive = activeSessions.any { it.activityType == "SLEEP" }
 
-                        val yesterdaySessions = db.activityDao().getSessionsForDateOnce(yesterdayStr)
-                        val hadNightSleep = yesterdaySessions.any { it.activityType == "SLEEP" && it.subType == "NIGHT_SLEEP" }
+                        if (isSleepActive) {
+                            NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_MISSED_SLEEP)
+                        } else {
+                            val todaySummary = db.activityDao().getDailySummaryOnce(todayStr)
+                            val todaySessions = db.activityDao().getSessionsForDateOnce(todayStr)
+                            val hasNightSleepSession = todaySessions.any { it.activityType == "SLEEP" && it.subType == "NIGHT_SLEEP" }
 
-                        val yesterdaySummary = db.activityDao().getDailySummaryOnce(yesterdayStr)
-                        val hasBedOrWake = !yesterdaySummary?.bedTimePreviousNight.isNullOrBlank() || !yesterdaySummary?.wakeUpTime.isNullOrBlank()
+                            val isBedMissing = todaySummary?.bedTimePreviousNight.isNullOrBlank() && !hasNightSleepSession
+                            val isWakeMissing = todaySummary?.wakeUpTime.isNullOrBlank() && !hasNightSleepSession
 
-                        if (!isSleepActive && !hadNightSleep && !hasBedOrWake) {
-                            NotificationHelper.showMissedSleepMorningNotification(context, yesterdayStr)
+                            if (isBedMissing || isWakeMissing) {
+                                NotificationHelper.showMissedSleepMorningNotification(
+                                    context = context,
+                                    yesterdayDateKey = todayStr,
+                                    isBedMissing = isBedMissing,
+                                    isWakeMissing = isWakeMissing
+                                )
+                            }
                         }
                     }
 
@@ -99,7 +110,18 @@ class SadhanaAlarmReceiver : BroadcastReceiver() {
                         // 3. Lecture
                         val summary = db.activityDao().getDailySummaryOnce(todayStr)
                         if (summary?.prabhupadaLectureWatched != true) {
-                            pendingList.add(PendingSadhanaItem(-102, "LECTURE", "Prabhupada Lecture"))
+                            val prefs = AwarenessPreferences(context)
+                            val lectureTitle = if (!prefs.lecturePlaylistId.isNullOrBlank()) {
+                                "Prabhupada Lecture (Video #${prefs.lectureCurrentVideoIndex})"
+                            } else {
+                                "Prabhupada Lecture"
+                            }
+                            pendingList.add(PendingSadhanaItem(-102, "LECTURE", lectureTitle))
+                        }
+
+                        // 4. Chanting completed at morning
+                        if (summary?.chanted16Rounds != true) {
+                            pendingList.add(PendingSadhanaItem(-103, "CHANTED", "Chanting completed at morning"))
                         }
 
                         if (pendingList.isNotEmpty()) {

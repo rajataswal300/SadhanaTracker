@@ -6,7 +6,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,7 +22,18 @@ data class PendingSadhanaItem(
     val title: String
 )
 
+enum class NotificationPostResult {
+    SENT,
+    PERMISSION_REQUIRED,
+    NOTIFICATIONS_DISABLED,
+    CHANNEL_DISABLED,
+    NO_CONTENT,
+    FAILED
+}
+
 object NotificationHelper {
+
+    private const val TAG = "NotificationHelper"
 
     const val CHANNEL_SLEEP_ID = "sadhana_sleep_reminders"
     const val CHANNEL_SADHANA_ID = "sadhana_daily_reminders"
@@ -46,7 +60,7 @@ object NotificationHelper {
             val sadhanaChannel = NotificationChannel(
                 CHANNEL_SADHANA_ID,
                 "Daily Sadhana Reminders",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Morning, afternoon, and evening reminders for pending chanting, reading, and lectures"
                 enableVibration(true)
@@ -76,12 +90,83 @@ object NotificationHelper {
         }
     }
 
-    fun showBedtimeReminderNotification(context: Context, bedtimeStr: String) {
-        if (!hasNotificationPermission(context)) return
+    fun areSystemNotificationsEnabled(context: Context): Boolean {
+        return try {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        } catch (_: Exception) {
+            true
+        }
+    }
 
+    fun isChannelDisabled(context: Context, channelId: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         createNotificationChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        val channel = manager.getNotificationChannel(channelId) ?: return false
+        return channel.importance == NotificationManager.IMPORTANCE_NONE
+    }
 
-        // Open MainActivity when notification body tapped
+    fun isAnyReminderChannelDisabled(context: Context): Boolean {
+        return isChannelDisabled(context, CHANNEL_SADHANA_ID) ||
+            isChannelDisabled(context, CHANNEL_SLEEP_ID)
+    }
+
+    fun canPostNotifications(context: Context, channelId: String? = null): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        if (!areSystemNotificationsEnabled(context)) return false
+        if (channelId != null && isChannelDisabled(context, channelId)) return false
+        return true
+    }
+
+    fun openNotificationSettings(context: Context, channelId: String? = null) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && channelId != null) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(fallback)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun preflightCheck(context: Context, channelId: String): NotificationPostResult? {
+        if (!hasNotificationPermission(context)) {
+            Log.w(TAG, "POST_NOTIFICATIONS permission missing; cannot post to $channelId")
+            return NotificationPostResult.PERMISSION_REQUIRED
+        }
+        if (!areSystemNotificationsEnabled(context)) {
+            Log.w(TAG, "System notifications disabled for app; cannot post to $channelId")
+            return NotificationPostResult.NOTIFICATIONS_DISABLED
+        }
+        createNotificationChannels(context)
+        if (isChannelDisabled(context, channelId)) {
+            Log.w(TAG, "Notification channel $channelId is disabled by user")
+            return NotificationPostResult.CHANNEL_DISABLED
+        }
+        return null
+    }
+
+    fun showBedtimeReminderNotification(context: Context, bedtimeStr: String): NotificationPostResult {
+        preflightCheck(context, CHANNEL_SLEEP_ID)?.let { return it }
+
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -92,7 +177,6 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Action: Start sleep timer immediately
         val startSleepIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_START_SLEEP
         }
@@ -104,7 +188,7 @@ object NotificationHelper {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_SLEEP_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
             .setContentTitle("Did you forget to start your sleep timer?")
             .setContentText("It's around your typical bedtime ($bedtimeStr). Tap to start sleep timer.")
             .setStyle(
@@ -115,21 +199,31 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(openPendingIntent)
             .addAction(
-                R.drawable.ic_launcher_foreground,
+                R.drawable.ic_notification_sadhana,
                 "Start Sleep Timer",
                 startSleepPendingIntent
             )
             .build()
 
-        try {
+        return try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BEDTIME, notification)
-        } catch (_: SecurityException) {}
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException posting bedtime notification", e)
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
+            Log.e(TAG, "Error posting bedtime notification", e)
+            NotificationPostResult.FAILED
+        }
     }
 
-    fun showMissedSleepMorningNotification(context: Context, yesterdayDateKey: String) {
-        if (!hasNotificationPermission(context)) return
-
-        createNotificationChannels(context)
+    fun showMissedSleepMorningNotification(
+        context: Context,
+        yesterdayDateKey: String,
+        isBedMissing: Boolean = true,
+        isWakeMissing: Boolean = true
+    ): NotificationPostResult {
+        preflightCheck(context, CHANNEL_SLEEP_ID)?.let { return it }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -143,27 +237,68 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_SLEEP_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("You forgot to start your sleep timer last night")
-            .setContentText("Tap to record what time you slept yesterday night and woke up today.")
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText("You forgot to start your sleep timer yesterday night. Tap to easily record your sleep and wake-up times retroactively so your sadhana records stay complete!")
-            )
+        val title = when {
+            isBedMissing && isWakeMissing -> "Missed Sleep & Wake-up Times"
+            isBedMissing -> "Missed Yesterday Night Sleep Time"
+            else -> "Missed Today Morning Wake-up Time"
+        }
+
+        val contentText = when {
+            isBedMissing && isWakeMissing -> "You haven't recorded yesterday night's sleep or today's wake-up time. Tap to enter manually."
+            isBedMissing -> "Yesterday night's sleep time is not recorded. Tap to enter it manually."
+            else -> "Today morning's wake-up time is not recorded. Tap to enter or tap Wake Up."
+        }
+
+        val bigText = when {
+            isBedMissing && isWakeMissing -> "You forgot to start your sleep timer yesterday night and haven't logged your morning wake-up time. Tap to easily enter your sleep details manually so your sadhana records stay complete!"
+            isBedMissing -> "Yesterday night's sleep time is missing from your record. Tap to enter the time you went to bed."
+            else -> "Today morning's wake-up time is not recorded. Tap to record when you woke up or use 'Wake Up Now'."
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_SLEEP_ID)
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPendingIntent)
             .addAction(
-                R.drawable.ic_launcher_foreground,
-                "Record Sleep Times",
+                R.drawable.ic_notification_sadhana,
+                "Enter Manually",
                 openPendingIntent
             )
-            .build()
 
-        try {
+        if (isWakeMissing) {
+            val wakeUpIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_WAKE_UP_NOW
+                putExtra(NotificationActionReceiver.EXTRA_DATE_KEY, yesterdayDateKey)
+            }
+            val wakeUpPendingIntent = PendingIntent.getBroadcast(
+                context,
+                102,
+                wakeUpIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                R.drawable.ic_notification_sadhana,
+                "Wake Up Now",
+                wakeUpPendingIntent
+            )
+        }
+
+        val notification = builder.build()
+
+        return try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_MISSED_SLEEP, notification)
-        } catch (_: SecurityException) {}
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException posting missed sleep notification", e)
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
+            Log.e(TAG, "Error posting missed sleep notification", e)
+            NotificationPostResult.FAILED
+        }
     }
 
     fun showSadhanaPendingNotification(
@@ -171,11 +306,9 @@ object NotificationHelper {
         timeOfDay: String,
         pendingItems: List<PendingSadhanaItem>,
         todayDateKey: String
-    ) {
-        if (!hasNotificationPermission(context)) return
-        if (pendingItems.isEmpty()) return
-
-        createNotificationChannels(context)
+    ): NotificationPostResult {
+        if (pendingItems.isEmpty()) return NotificationPostResult.NO_CONTENT
+        preflightCheck(context, CHANNEL_SADHANA_ID)?.let { return it }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -189,14 +322,14 @@ object NotificationHelper {
 
         val pendingSummary = pendingItems.joinToString(", ") { it.title }
         val builder = NotificationCompat.Builder(context, CHANNEL_SADHANA_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
             .setContentTitle("Sadhana Reminder • $timeOfDay")
             .setContentText("Pending items: $pendingSummary")
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText("Pending for today:\n" + pendingItems.joinToString("\n") { "• ${it.title}" })
             )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPendingIntent)
 
@@ -216,7 +349,7 @@ object NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.addAction(
-                R.drawable.ic_launcher_foreground,
+                R.drawable.ic_notification_sadhana,
                 "Done: ${firstChecklistItem.title.take(18)}",
                 markDonePendingIntent
             )
@@ -236,15 +369,42 @@ object NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.addAction(
-                R.drawable.ic_launcher_foreground,
+                R.drawable.ic_notification_sadhana,
                 "Done: Lecture",
                 lectureDonePendingIntent
             )
         }
 
-        try {
+        // Action button 3: Mark 16 Rounds as chanted if pending
+        val chantedItem = pendingItems.firstOrNull { it.type == "CHANTED" }
+        if (chantedItem != null) {
+            val chantedDoneIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_MARK_CHANTED_DONE
+                putExtra(NotificationActionReceiver.EXTRA_DATE_KEY, todayDateKey)
+            }
+            val chantedDonePendingIntent = PendingIntent.getBroadcast(
+                context,
+                203,
+                chantedDoneIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                R.drawable.ic_notification_sadhana,
+                "Done: Chanting",
+                chantedDonePendingIntent
+            )
+        }
+
+        return try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_SADHANA, builder.build())
-        } catch (_: SecurityException) {}
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException posting sadhana notification", e)
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
+            Log.e(TAG, "Error posting sadhana notification", e)
+            NotificationPostResult.FAILED
+        }
     }
 
     fun showCallInterruptedNotification(
@@ -253,10 +413,18 @@ object NotificationHelper {
         subType: String,
         bookId: Long?,
         bookTitle: String?
-    ) {
-        if (!hasNotificationPermission(context)) return
+    ): NotificationPostResult {
+        preflightCheck(context, CHANNEL_CALL_ID)?.let { return it }
 
-        createNotificationChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_CALL_PAUSE,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val resumeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_RESUME_INTERRUPTED_SESSION
@@ -287,30 +455,38 @@ object NotificationHelper {
         val detail = if (activityType == "READING" && !bookTitle.isNullOrBlank()) " ($bookTitle)" else ""
 
         val notification = NotificationCompat.Builder(context, CHANNEL_CALL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Resume $activityLabel timer?")
-            .setContentText("Your $activityLabel timer was stopped during your phone call. Tap to resume.")
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
+            .setContentTitle("$activityLabel timer stopped")
+            .setContentText("Stopped during your call. Do you want to continue $activityLabel?")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("Your $activityLabel timer$detail was stopped when you picked up your call. Would you like to resume your session now?")
+                    .bigText("Your $activityLabel timer$detail was stopped when you picked up a call. Do you want to continue $activityLabel and start a new timer?")
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
             .addAction(
-                R.drawable.ic_launcher_foreground,
-                "Resume $activityLabel",
+                R.drawable.ic_notification_sadhana,
+                "Continue Reading",
                 resumePendingIntent
             )
             .addAction(
-                R.drawable.ic_launcher_foreground,
+                R.drawable.ic_notification_sadhana,
                 "Dismiss",
                 dismissPendingIntent
             )
             .build()
 
-        try {
+        return try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_CALL_PAUSE, notification)
-        } catch (_: SecurityException) {}
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException posting call interruption notification", e)
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
+            Log.e(TAG, "Error posting call interruption notification", e)
+            NotificationPostResult.FAILED
+        }
     }
 
     fun cancelNotification(context: Context, notificationId: Int) {

@@ -28,4 +28,14 @@ object TimerHelpers {
     fun formatTime(millis: Long): String {
         return timeFormat.format(Date(millis))
     }
+
+    /**
+     * Returns true during evening/night hours (7:00 PM – 3:59 AM) when primary sleep
+     * corresponds to Night Sleep; returns false during daytime (4:00 AM – 6:59 PM) for Nap.
+     */
+    fun isNightSleepWindow(timeMillis: Long = System.currentTimeMillis()): Boolean {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = timeMillis }
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        return hour >= 19 || hour < 4
+    }
 }

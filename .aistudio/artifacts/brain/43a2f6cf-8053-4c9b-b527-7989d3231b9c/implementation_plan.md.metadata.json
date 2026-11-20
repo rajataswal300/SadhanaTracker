@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan to automatically refresh the app to the current day upon unlocking/resuming the phone in the morning or crossing midnight, allowing users to wake up directly on Today's tracker page with the active sleep timer banner.",
-  "updatedAt": "2026-11-06T05:30:57.958980545Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

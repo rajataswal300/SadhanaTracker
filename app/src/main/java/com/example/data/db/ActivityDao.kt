@@ -111,6 +111,15 @@ interface ActivityDao {
     @Query("SELECT * FROM daily_checklist_completions")
     fun getAllChecklistCompletions(): Flow<List<DailyChecklistCompletion>>
 
+    @Query("SELECT COUNT(*) FROM daily_summaries")
+    suspend fun getDailySummariesCount(): Int
+
+    @Query("SELECT COUNT(*) FROM activity_sessions")
+    suspend fun getSessionsCount(): Int
+
+    @Query("SELECT COUNT(*) FROM daily_checklist_completions")
+    suspend fun getChecklistCompletionsCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChecklistCompletion(completion: DailyChecklistCompletion)
 

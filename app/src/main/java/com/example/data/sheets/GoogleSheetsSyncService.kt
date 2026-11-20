@@ -41,6 +41,8 @@ data class DailyExportRecord(
     val readingFormatted: String,
     val lectureWatched: Boolean,
     val lectureNumeric: Int,
+    val chanted16Rounds: Boolean = false,
+    val chantedNumeric: Int = 0,
     val strongMayaAttack: Boolean,
     val mayaAttackNumeric: Int,
     val customToggles: List<CustomToggleExport>
@@ -121,10 +123,18 @@ class GoogleSheetsSyncService(private val context: Context) {
 
             val sleepHoursDecimal = Math.round((totalSleepMinutes / 60.0) * 100.0) / 100.0
 
-            val bedtime = summary?.bedTimePreviousNight ?: "--"
-            val wakeTime = summary?.wakeUpTime ?: "--"
+            val nightSleepSession = sleepSessions
+                .filter { it.subType != "NAP" && it.subType != "DAY_NAP" }
+                .maxByOrNull { it.endTimeMillis ?: it.startTimeMillis }
+            val bedtime = summary?.bedTimePreviousNight?.takeIf { it.isNotBlank() }
+                ?: nightSleepSession?.let { TimerHelpers.formatTime(it.startTimeMillis) }
+                ?: "--"
+            val wakeTime = summary?.wakeUpTime?.takeIf { it.isNotBlank() }
+                ?: nightSleepSession?.endTimeMillis?.let { TimerHelpers.formatTime(it) }
+                ?: "--"
 
             val lecture = summary?.prabhupadaLectureWatched ?: false
+            val chanted = summary?.chanted16Rounds ?: false
             val maya = summary?.strongMayaAttack ?: false
 
             val customToggles = allToggleItems.map { item ->
@@ -142,6 +152,8 @@ class GoogleSheetsSyncService(private val context: Context) {
                 readingFormatted = TimerHelpers.formatMinutes(totalReadMinutes),
                 lectureWatched = lecture,
                 lectureNumeric = if (lecture) 1 else 0,
+                chanted16Rounds = chanted,
+                chantedNumeric = if (chanted) 1 else 0,
                 strongMayaAttack = maya,
                 mayaAttackNumeric = if (maya) 1 else 0,
                 customToggles = customToggles
@@ -152,7 +164,7 @@ class GoogleSheetsSyncService(private val context: Context) {
     fun exportToCsvFile(records: List<DailyExportRecord>): Uri? {
         val allCustomTitles = records.flatMap { it.customToggles.map { t -> t.title } }.distinct()
 
-        val headerBuilder = StringBuilder("Date,Bedtime,Wake Time,Sleep Duration,Reading Time,Prabhupada Lecture,Strong Maya Attack")
+        val headerBuilder = StringBuilder("Date,Bedtime,Wake Time,Sleep Duration,Reading Time,Prabhupada Lecture,Chanted 16 Rounds,Strong Maya Attack")
         allCustomTitles.forEach { title ->
             headerBuilder.append(",\"${title.replace("\"", "\"\"")}\"")
         }
@@ -168,6 +180,7 @@ class GoogleSheetsSyncService(private val context: Context) {
                 "\"${r.sleepFormatted}\"," +
                 "\"${r.readingFormatted}\"," +
                 "\"${if (r.lectureWatched) "Yes" else "No"}\"," +
+                "\"${if (r.chanted16Rounds) "Yes" else "No"}\"," +
                 "\"${if (r.strongMayaAttack) "Yes" else "No"}\""
             )
 
@@ -226,6 +239,7 @@ class GoogleSheetsSyncService(private val context: Context) {
                         put("sleepDuration", r.sleepFormatted)
                         put("readingTime", r.readingFormatted)
                         put("lectureWatched", if (r.lectureWatched) "Yes" else "No")
+                        put("chanted16Rounds", if (r.chanted16Rounds) "Yes" else "No")
                         put("strongMayaAttack", if (r.strongMayaAttack) "Yes" else "No")
 
                         val togglesObj = JSONObject()
@@ -567,7 +581,7 @@ function doPost(e) {
     // Clean core headers
     var coreHeaders = [
       "Date", "Bedtime", "Wake Time", "Sleep Duration",
-      "Reading Time", "Prabhupada Lecture", "Strong Maya Attack"
+      "Reading Time", "Prabhupada Lecture", "Chanted 16 Rounds", "Strong Maya Attack"
     ];
     
     var customHeaders = data.customHeaders || [];
@@ -641,6 +655,7 @@ function doPost(e) {
         else if (colName === "Sleep Duration") rowData.push(r.sleepDuration || "0m");
         else if (colName === "Reading Time") rowData.push(r.readingTime || "0m");
         else if (colName === "Prabhupada Lecture") rowData.push(r.lectureWatched || "No");
+        else if (colName === "Chanted 16 Rounds") rowData.push(r.chanted16Rounds || "No");
         else if (colName === "Strong Maya Attack") rowData.push(r.strongMayaAttack || "No");
         else {
           var toggles = r.customToggles || {};

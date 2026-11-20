@@ -27,24 +27,17 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,9 +63,9 @@ import kotlinx.coroutines.launch
 fun NotesAndLearningsCard(
     currentNotes: String,
     allSummariesWithNotes: List<DailySummary>,
-    previousNotesCandidate: Pair<String, String>?,
     onSaveNotes: (String) -> Unit,
     onOpenHistory: () -> Unit,
+    dateKey: String = "",
     isCurrentDay: Boolean = true,
     onOpenReorder: (() -> Unit)? = null
 ) {
@@ -81,9 +74,9 @@ fun NotesAndLearningsCard(
     val coroutineScope = rememberCoroutineScope()
     val syncService = remember { GoogleSheetsSyncService(context) }
 
-    var textState by remember(currentNotes) { mutableStateOf(currentNotes) }
+    var textState by remember(dateKey, currentNotes) { mutableStateOf(currentNotes) }
     var isSaving by remember { mutableStateOf(false) }
-    var saveConfirmationVisible by remember { mutableStateOf(false) }
+    var saveConfirmationVisible by remember(dateKey) { mutableStateOf(false) }
 
     // Sync state
     var isSyncing by remember { mutableStateOf(false) }
@@ -134,7 +127,7 @@ fun NotesAndLearningsCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isCurrentDay) "Carries forward daily • Syncs to Sheet" else "Logged realizations",
+                            text = if (isCurrentDay) "Starts fresh each day • Syncs to Sheet" else "Logged realizations",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -180,51 +173,6 @@ fun NotesAndLearningsCard(
                 }
             }
 
-            // Carry-Forward Context Chip if candidate is available and notes are identical or can be re-applied
-            if (previousNotesCandidate != null && previousNotesCandidate.second.isNotBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF2E7D32).copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.RestartAlt,
-                            contentDescription = null,
-                            tint = Color(0xFF2E7D32),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Carry-forwarded from ${previousNotesCandidate.first}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF1B5E20),
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    if (textState != previousNotesCandidate.second) {
-                        TextButton(
-                            onClick = {
-                                haptics.toggleClick()
-                                textState = previousNotesCandidate.second
-                                onSaveNotes(previousNotesCandidate.second)
-                            },
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("Re-apply", fontSize = 11.sp, color = Color(0xFF2E7D32))
-                        }
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(12.dp))
 
             // Multi-line Text Area
@@ -238,7 +186,7 @@ fun NotesAndLearningsCard(
                     .testTag("daily_notes_input"),
                 placeholder = {
                     Text(
-                        text = "Write your realizations, sloka reflections, or key learnings today. Previous day notes carry forward automatically...",
+                        text = "Write your realizations, sloka reflections, or key learnings for today...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     )

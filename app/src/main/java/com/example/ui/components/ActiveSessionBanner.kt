@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,13 +36,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ActivitySession
 import com.example.ui.util.rememberSadhanaHaptics
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun ActiveSessionBanner(
     activeSessions: List<ActivitySession>,
-    currentTickerTime: Long,
+    tickerTimeFlow: StateFlow<Long>,
     onStopSession: (Long) -> Unit
 ) {
     val haptics = rememberSadhanaHaptics()
@@ -58,11 +61,9 @@ fun ActiveSessionBanner(
         ) {
             activeSessions.forEach { session ->
                 val isSleep = session.activityType == "SLEEP"
-                val elapsedMs = (currentTickerTime - session.startTimeMillis).coerceAtLeast(0L)
-                val elapsedStr = TimerHelpers.formatElapsed(elapsedMs)
 
                 val bannerTitle = if (isSleep) {
-                    if (session.subType == "NAP") "Daytime Nap in Progress" else "Sleeping in Progress"
+                    if (session.subType == "NAP" || session.subType == "DAY_NAP") "Daytime Nap in Progress" else "Sleeping in Progress"
                 } else {
                     if (!session.bookTitle.isNullOrBlank()) "Reading: ${session.bookTitle}" else "Book Reading in Progress"
                 }
@@ -108,14 +109,9 @@ fun ActiveSessionBanner(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = elapsedStr,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 22.sp
-                                    ),
-                                    color = Color.White
+                                LiveElapsedTimerText(
+                                    startTimeMillis = session.startTimeMillis,
+                                    tickerTimeFlow = tickerTimeFlow
                                 )
                             }
                         }
@@ -143,3 +139,23 @@ fun ActiveSessionBanner(
         }
     }
 }
+
+@Composable
+private fun LiveElapsedTimerText(
+    startTimeMillis: Long,
+    tickerTimeFlow: StateFlow<Long>
+) {
+    val currentTickerTime by tickerTimeFlow.collectAsStateWithLifecycle()
+    val elapsedMs = (currentTickerTime - startTimeMillis).coerceAtLeast(0L)
+    val elapsedStr = TimerHelpers.formatElapsed(elapsedMs)
+    Text(
+        text = elapsedStr,
+        style = MaterialTheme.typography.titleLarge.copy(
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 22.sp
+        ),
+        color = Color.White
+    )
+}
+

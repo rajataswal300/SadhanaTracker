@@ -72,16 +72,20 @@ fun isAppInDarkTheme(): Boolean {
  */
 @Composable
 fun sectionCardBorder(): androidx.compose.foundation.BorderStroke {
-    return if (isAppInDarkTheme()) {
-        androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-        )
-    } else {
-        androidx.compose.foundation.BorderStroke(
-            1.dp,
-            Color(0xFFE2D7CE)
-        )
+    val isDark = isAppInDarkTheme()
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    return androidx.compose.runtime.remember(isDark, outlineColor) {
+        if (isDark) {
+            androidx.compose.foundation.BorderStroke(
+                1.dp,
+                outlineColor.copy(alpha = 0.6f)
+            )
+        } else {
+            androidx.compose.foundation.BorderStroke(
+                1.dp,
+                Color(0xFFE2D7CE)
+            )
+        }
     }
 }
 
@@ -104,13 +108,13 @@ fun sectionCardElevation(): androidx.compose.material3.CardElevation {
  */
 @Composable
 fun sectionCardColors(): androidx.compose.material3.CardColors {
-    return CardDefaults.cardColors(
-        containerColor = if (isAppInDarkTheme()) {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        } else {
-            MaterialTheme.colorScheme.surface
-        }
-    )
+    val isDark = isAppInDarkTheme()
+    val containerColor = if (isDark) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    return CardDefaults.cardColors(containerColor = containerColor)
 }
 
 @Composable

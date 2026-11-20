@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -17,8 +18,8 @@ enum class SectionType(
     val icon: ImageVector
 ) {
     TOGGLES(
-        title = "Daily Sadhana Toggles",
-        description = "Chanting & custom habit switches",
+        title = "Daily Todo",
+        description = "Daily habit todos & custom switches",
         icon = Icons.Default.CheckCircle
     ),
     SLEEP(
@@ -32,9 +33,14 @@ enum class SectionType(
         icon = Icons.Default.MenuBook
     ),
     LECTURE(
-        title = "Prabhupada Lecture",
+        title = "Prabhupada Lectures",
         description = "Daily audio/video lecture attendance",
         icon = Icons.Default.Headphones
+    ),
+    CHANTED_16_ROUNDS(
+        title = "Chanting completed at morning",
+        description = "Morning chanting & daily video series",
+        icon = Icons.Default.SelfImprovement
     ),
     MAYA_ATTACK(
         title = "Strong Maya Attack",
@@ -63,9 +69,9 @@ enum class SectionType(
             SLEEP,
             READING,
             LECTURE,
+            CHANTED_16_ROUNDS,
             MAYA_ATTACK,
             NOTES,
-            SHEETS,
             SHARE
         )
 

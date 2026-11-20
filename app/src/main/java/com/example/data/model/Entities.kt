@@ -42,6 +42,7 @@ data class DailySummary(
     @PrimaryKey
     val dateKey: String, // YYYY-MM-DD
     val prabhupadaLectureWatched: Boolean = false,
+    val chanted16Rounds: Boolean = false,
     val strongMayaAttack: Boolean = false,
     val wakeUpTime: String? = null,
     val bedTimePreviousNight: String? = null,

@@ -3,11 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import com.example.ui.theme.sectionCardBorder
-import com.example.ui.theme.sectionCardColors
-import com.example.ui.theme.sectionCardElevation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +21,6 @@ import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,20 +34,50 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.awareness.LecturePlaylistItem
+import com.example.ui.theme.sectionCardBorder
+import com.example.ui.theme.sectionCardColors
+import com.example.ui.theme.sectionCardElevation
 import com.example.ui.util.rememberSadhanaHaptics
+import com.example.util.PlaylistSource
+import com.example.util.PlaylistSourceHelper
 
 @Composable
 fun MayaAttackSection(
     mayaAttackOccurred: Boolean,
     onToggleMayaAttack: (Boolean) -> Unit,
+    playlists: List<LecturePlaylistItem> = emptyList(),
+    playlistUrl: String? = null,
+    playlistId: String? = null,
+    playlistTitle: String? = null,
+    currentVideoIndex: Int = 1,
+    currentVideoId: String? = null,
+    currentVideoTitle: String? = null,
+    isFetchingVideoInfo: Boolean = false,
+    totalVideos: Int? = null,
+    onSelectPlaylist: ((String) -> Unit)? = null,
+    onConfigurePlaylist: ((url: String, playlistId: String, title: String?, startIndex: Int, totalVideos: Int?, currentVideoId: String?, currentVideoTitle: String?, originalPlaylistId: String?) -> Unit)? = null,
+    onRemovePlaylist: ((String) -> Unit)? = null,
+    onClearPlaylist: (() -> Unit)? = null,
+    onIncrementIndex: (() -> Unit)? = null,
+    onDecrementIndex: (() -> Unit)? = null,
     isCurrentDay: Boolean = true,
     onOpenReorder: (() -> Unit)? = null
 ) {
     val haptics = rememberSadhanaHaptics()
-    val activeColor = Color(0xFFD32F2F) // Bold warning crimson
+    val activeColor = Color(0xFFD32F2F)
     val activeBg = Color(0xFFFFEBEE)
+
+    val hasPlaylist = playlists.isNotEmpty() || (!playlistId.isNullOrBlank() && !playlistUrl.isNullOrBlank())
+    val activeSource = PlaylistSourceHelper.detectSource(playlistUrl, playlistId)
+    val defaultSeriesSubtitle = if (activeSource == PlaylistSource.GOOGLE_DRIVE) {
+        "Shelter Google Drive Playlist"
+    } else {
+        "Shelter YouTube Playlist"
+    }
 
     Card(
         modifier = Modifier
@@ -102,9 +127,15 @@ fun MayaAttackSection(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isCurrentDay) "Resets OFF every new day" else "Logged for this date (Editable on Today)",
+                            text = if (hasPlaylist) {
+                                playlistTitle?.takeIf { it.isNotBlank() } ?: defaultSeriesSubtitle
+                            } else {
+                                if (isCurrentDay) "Resets OFF every new day" else "Logged for this date (tap switch to edit)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -126,7 +157,7 @@ fun MayaAttackSection(
                             onToggleMayaAttack(it)
                         },
                         modifier = Modifier.testTag("maya_attack_switch_toggle"),
-                        enabled = isCurrentDay,
+                        enabled = true,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = activeColor,
@@ -152,6 +183,40 @@ fun MayaAttackSection(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Generic Shelter Playlists (YouTube & Google Drive)
+            SectionPlaylistTracker(
+                tagPrefix = "maya",
+                playlists = playlists,
+                activePlaylistUrl = playlistUrl,
+                activePlaylistId = playlistId,
+                activePlaylistTitle = playlistTitle,
+                currentVideoIndex = currentVideoIndex,
+                currentVideoId = currentVideoId,
+                currentVideoTitle = currentVideoTitle,
+                isFetchingVideoInfo = isFetchingVideoInfo,
+                totalVideos = totalVideos,
+                emptyTitle = "Track Shelter Playlist",
+                emptySubtitle = "Add YouTube or Google Drive playlists for shelter",
+                dialogAddTitle = "Add Shelter Playlist",
+                dialogEditTitle = "Edit Shelter Playlist",
+                dialogSubtitle = "Take shelter in kirtan & lectures",
+                dialogDescription = "Save YouTube playlists or Google Drive folders to listen for spiritual strength and shelter whenever Maya attacks.",
+                titlePlaceholder = "e.g. Prabhupada Kirtans & Shelter",
+                roleLabelPrefix = "Shelter",
+                footerHelperText = { source ->
+                    val appName = if (source == PlaylistSource.GOOGLE_DRIVE) "Google Drive" else "YouTube"
+                    "Tap to open directly in $appName for shelter. Use + / − above to step through videos."
+                },
+                onSelectPlaylist = onSelectPlaylist,
+                onConfigurePlaylist = onConfigurePlaylist,
+                onRemovePlaylist = onRemovePlaylist,
+                onClearPlaylist = onClearPlaylist,
+                onIncrementIndex = onIncrementIndex,
+                onDecrementIndex = onDecrementIndex
+            )
 
             AnimatedVisibility(
                 visible = mayaAttackOccurred,

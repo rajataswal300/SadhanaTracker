@@ -24,7 +24,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_MARK_CHECKLIST_DONE = "com.example.sadhana.ACTION_MARK_CHECKLIST_DONE"
         const val ACTION_MARK_LECTURE_DONE = "com.example.sadhana.ACTION_MARK_LECTURE_DONE"
+        const val ACTION_MARK_CHANTED_DONE = "com.example.sadhana.ACTION_MARK_CHANTED_DONE"
         const val ACTION_START_SLEEP = "com.example.sadhana.ACTION_START_SLEEP"
+        const val ACTION_WAKE_UP_NOW = "com.example.sadhana.ACTION_WAKE_UP_NOW"
         const val ACTION_RESUME_INTERRUPTED_SESSION = "com.example.sadhana.ACTION_RESUME_INTERRUPTED_SESSION"
         const val ACTION_DISMISS_NOTIFICATION = "com.example.sadhana.ACTION_DISMISS_NOTIFICATION"
 
@@ -86,58 +88,94 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_SADHANA)
                     }
 
+                    ACTION_MARK_CHANTED_DONE -> {
+                        val dateKey = intent.getStringExtra(EXTRA_DATE_KEY) ?: todayStr
+                        val existing = db.activityDao().getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
+                        val updated = existing.copy(
+                            chanted16Rounds = true,
+                            updatedAtMillis = now
+                        )
+                        db.activityDao().upsertDailySummary(updated)
+                        firestoreSync.syncSummaryToCloud(updated)
+
+                        showMainThreadToast(context, "Marked morning chanting completed!")
+                        NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_SADHANA)
+                    }
+
                     ACTION_START_SLEEP -> {
                         val activeSessions = db.activityDao().getActiveSessionsOnce()
                         val alreadyRunning = activeSessions.any { it.activityType == "SLEEP" }
 
                         if (!alreadyRunning) {
-                            val session = ActivitySession(
-                                dateKey = todayStr,
+                            val trackerRepo = com.example.data.repository.TrackerRepository(
+                                dao = db.activityDao(),
+                                bookDao = db.bookDao(),
+                                firestoreSync = firestoreSync
+                            )
+                            trackerRepo.startSession(
                                 activityType = "SLEEP",
                                 subType = "NIGHT_SLEEP",
-                                startTimeMillis = now
+                                dateKey = todayStr
                             )
-                            val newId = db.activityDao().insertSession(session)
-                            val inserted = session.copy(id = newId)
-                            firestoreSync.syncSessionToCloud(inserted)
-
-                            val existing = db.activityDao().getDailySummaryOnce(todayStr) ?: DailySummary(dateKey = todayStr)
-                            val updatedSummary = existing.copy(bedTimePreviousNight = timeFormat.format(Date(now)))
-                            db.activityDao().upsertDailySummary(updatedSummary)
-                            firestoreSync.syncSummaryToCloud(updatedSummary)
-
                             showMainThreadToast(context, "Night sleep timer started!")
                         } else {
                             showMainThreadToast(context, "Sleep timer is already running!")
                         }
                         NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_BEDTIME)
+                        NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_MISSED_SLEEP)
+                    }
+
+                    ACTION_WAKE_UP_NOW -> {
+                        val dateKey = intent.getStringExtra(EXTRA_DATE_KEY) ?: todayStr
+                        val trackerRepo = com.example.data.repository.TrackerRepository(
+                            dao = db.activityDao(),
+                            bookDao = db.bookDao(),
+                            firestoreSync = firestoreSync
+                        )
+                        val activeSessions = db.activityDao().getActiveSessionsOnce()
+                        val activeSleep = activeSessions.find { it.activityType == "SLEEP" }
+                        if (activeSleep != null) {
+                            trackerRepo.stopSession(activeSleep.id, now)
+                        } else {
+                            trackerRepo.recordWakeUpWithoutTimer(dateKey)
+                        }
+                        NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_MISSED_SLEEP)
+                        showMainThreadToast(context, "Recorded wake-up time: ${timeFormat.format(Date(now))}")
                     }
 
                     ACTION_RESUME_INTERRUPTED_SESSION -> {
                         val prefs = AwarenessPreferences(context)
                         val type = intent.getStringExtra(EXTRA_ACTIVITY_TYPE) ?: "READING"
-                        val subType = intent.getStringExtra(EXTRA_SUBTYPE) ?: ""
+                        val subType = intent.getStringExtra(EXTRA_SUBTYPE) ?: type
                         val rawBookId = intent.getLongExtra(EXTRA_BOOK_ID, -1L)
                         val bookId = if (rawBookId != -1L) rawBookId else null
                         val bookTitle = intent.getStringExtra(EXTRA_BOOK_TITLE)?.ifEmpty { null }
 
-                        val session = ActivitySession(
-                            dateKey = todayStr,
-                            activityType = type,
-                            subType = subType,
-                            startTimeMillis = now,
-                            bookId = bookId,
-                            bookTitle = bookTitle
-                        )
-                        val newId = db.activityDao().insertSession(session)
-                        val inserted = session.copy(id = newId)
-                        firestoreSync.syncSessionToCloud(inserted)
+                        val activeSessions = db.activityDao().getActiveSessionsOnce()
+                        val alreadyRunning = activeSessions.any { it.activityType == type }
+                        if (!alreadyRunning) {
+                            val trackerRepo = com.example.data.repository.TrackerRepository(
+                                dao = db.activityDao(),
+                                bookDao = db.bookDao(),
+                                firestoreSync = firestoreSync
+                            )
+                            trackerRepo.startSession(
+                                activityType = type,
+                                subType = subType.ifBlank { type },
+                                dateKey = todayStr,
+                                bookId = bookId,
+                                bookTitle = bookTitle
+                            )
+                        }
 
                         prefs.clearInterruptedSession()
                         NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_CALL_PAUSE)
 
                         val label = if (type == "READING") "Book reading" else "Sleep"
-                        showMainThreadToast(context, "Resumed $label timer!")
+                        showMainThreadToast(
+                            context,
+                            if (alreadyRunning) "$label timer is already running!" else "Started new $label timer!"
+                        )
                     }
 
                     ACTION_DISMISS_NOTIFICATION -> {

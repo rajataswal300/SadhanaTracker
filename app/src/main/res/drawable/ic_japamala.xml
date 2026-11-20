@@ -1,0 +1,60 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Subtle inner cord connecting the mala beads -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,4.5 A7.2,7.2 0 1,1 11.99,4.5 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.55" />
+
+    <!-- Meru (guru bead) at bottom & sacred tassel tip -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,18.2 C10.9,18.2 10.1,19.0 10.1,20.0 C10.1,21.0 10.9,21.7 12,21.7 C13.1,21.7 13.9,21.0 13.9,20.0 C13.9,19.0 13.1,18.2 12,18.2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.2,21.4 L10.6,23.3 L12,22.7 L13.4,23.3 L12.8,21.4 Z" />
+
+    <!-- Top center bead -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2.6 A1.55,1.55 0 1,1 11.99,2.6 Z" />
+
+    <!-- Right-side mala beads clockwise -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.4,3.4 A1.45,1.45 0 1,1 15.39,3.4 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.1,5.6 A1.45,1.45 0 1,1 18.09,5.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19.3,9.0 A1.45,1.45 0 1,1 19.29,9.0 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.6,12.6 A1.45,1.45 0 1,1 18.59,12.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M16.2,15.6 A1.45,1.45 0 1,1 16.19,15.6 Z" />
+
+    <!-- Left-side mala beads counter-clockwise -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.6,3.4 A1.45,1.45 0 1,1 8.59,3.4 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.9,5.6 A1.45,1.45 0 1,1 5.89,5.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.7,9.0 A1.45,1.45 0 1,1 4.69,9.0 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.4,12.6 A1.45,1.45 0 1,1 5.39,12.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.8,15.6 A1.45,1.45 0 1,1 7.79,15.6 Z" />
+</vector>

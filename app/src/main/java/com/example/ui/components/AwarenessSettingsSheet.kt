@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,8 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Phone
@@ -53,14 +53,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.data.awareness.AwarenessPreferences
+import com.example.data.awareness.CallAwarenessManager
 import com.example.data.awareness.NotificationHelper
+import com.example.data.awareness.NotificationPostResult
 import com.example.data.awareness.PendingSadhanaItem
 import com.example.data.awareness.SmartAwarenessScheduler
 import kotlinx.coroutines.launch
@@ -68,6 +72,18 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private enum class PendingNotificationTest {
+    SADHANA,
+    BEDTIME,
+    MISSED_SLEEP
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,24 +106,196 @@ fun AwarenessSettingsSheet(
     var hasNotificationPermission by remember {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
     }
+    var hasPhoneStatePermission by remember {
+        mutableStateOf(CallAwarenessManager.hasPhoneStatePermission(context))
+    }
+    var areSystemNotificationsEnabled by remember {
+        mutableStateOf(NotificationHelper.areSystemNotificationsEnabled(context))
+    }
+    var anyChannelDisabled by remember {
+        mutableStateOf(NotificationHelper.isAnyReminderChannelDisabled(context))
+    }
+    var pendingTest by remember { mutableStateOf<PendingNotificationTest?>(null) }
+
+    fun refreshNotificationStatus() {
+        hasNotificationPermission = NotificationHelper.hasNotificationPermission(context)
+        hasPhoneStatePermission = CallAwarenessManager.hasPhoneStatePermission(context)
+        areSystemNotificationsEnabled = NotificationHelper.areSystemNotificationsEnabled(context)
+        anyChannelDisabled = NotificationHelper.isAnyReminderChannelDisabled(context)
+    }
+
+    fun sendTestNotification(testType: PendingNotificationTest): NotificationPostResult {
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val todayStr = dateFormat.format(Date())
+        return when (testType) {
+            PendingNotificationTest.SADHANA -> NotificationHelper.showSadhanaPendingNotification(
+                context = context,
+                timeOfDay = "Morning",
+                pendingItems = listOf(
+                    PendingSadhanaItem(1, "CHECKLIST", "Chanting finished at morning"),
+                    PendingSadhanaItem(-101, "READING", "Book Reading"),
+                    PendingSadhanaItem(-102, "LECTURE", "Prabhupada Lecture")
+                ),
+                todayDateKey = todayStr
+            )
+            PendingNotificationTest.BEDTIME -> NotificationHelper.showBedtimeReminderNotification(
+                context = context,
+                bedtimeStr = typicalBedtimeStr
+            )
+            PendingNotificationTest.MISSED_SLEEP -> NotificationHelper.showMissedSleepMorningNotification(
+                context = context,
+                yesterdayDateKey = todayStr,
+                isBedMissing = true,
+                isWakeMissing = true
+            )
+        }
+    }
+
+    fun showResultToast(testType: PendingNotificationTest, result: NotificationPostResult) {
+        when (result) {
+            NotificationPostResult.SENT -> {
+                val msg = when (testType) {
+                    PendingNotificationTest.SADHANA -> "Sadhana reminder notification sent! Check your notification shade."
+                    PendingNotificationTest.BEDTIME -> "Bedtime reminder notification sent!"
+                    PendingNotificationTest.MISSED_SLEEP -> "Missed sleep notification sent! Check your notification shade."
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+            NotificationPostResult.NOTIFICATIONS_DISABLED -> {
+                Toast.makeText(
+                    context,
+                    "Notifications are turned off for Daily Sadhana in Android Settings.",
+                    Toast.LENGTH_LONG
+                ).show()
+                NotificationHelper.openNotificationSettings(context)
+            }
+            NotificationPostResult.CHANNEL_DISABLED -> {
+                val channelId = if (testType == PendingNotificationTest.SADHANA) {
+                    NotificationHelper.CHANNEL_SADHANA_ID
+                } else {
+                    NotificationHelper.CHANNEL_SLEEP_ID
+                }
+                Toast.makeText(
+                    context,
+                    "This notification category is disabled in Android Settings.",
+                    Toast.LENGTH_LONG
+                ).show()
+                NotificationHelper.openNotificationSettings(context, channelId)
+            }
+            NotificationPostResult.PERMISSION_REQUIRED -> {
+                Toast.makeText(
+                    context,
+                    "Please allow notification permission in Android Settings.",
+                    Toast.LENGTH_LONG
+                ).show()
+                NotificationHelper.openNotificationSettings(context)
+            }
+            NotificationPostResult.NO_CONTENT, NotificationPostResult.FAILED -> {
+                Toast.makeText(context, "Could not send test notification.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     // Permission launcher for POST_NOTIFICATIONS & READ_PHONE_STATE
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        hasNotificationPermission = NotificationHelper.hasNotificationPermission(context)
-        val notifGranted = results[Manifest.permission.POST_NOTIFICATIONS] ?: true
-        val phoneGranted = results[Manifest.permission.READ_PHONE_STATE] ?: false
+        refreshNotificationStatus()
+        val requestedNotif = results.containsKey(Manifest.permission.POST_NOTIFICATIONS)
+        val requestedPhone = results.containsKey(Manifest.permission.READ_PHONE_STATE)
+        val phoneGranted = results[Manifest.permission.READ_PHONE_STATE] == true
 
-        if (notifGranted) {
-            Toast.makeText(context, "Notification permission granted!", Toast.LENGTH_SHORT).show()
+        if (requestedNotif) {
+            if (hasNotificationPermission) {
+                val testToRun = pendingTest
+                pendingTest = null
+                if (testToRun != null) {
+                    val result = sendTestNotification(testToRun)
+                    showResultToast(testToRun, result)
+                } else {
+                    Toast.makeText(context, "Notification permission granted!", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                pendingTest = null
+                val activity = context.findActivity()
+                val shouldShowRationale = activity != null &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(
+                        activity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    )
+                if (!shouldShowRationale) {
+                    Toast.makeText(
+                        context,
+                        "Notification permission is blocked. Opening Android Notification Settings...",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    NotificationHelper.openNotificationSettings(context)
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Notification permission is needed to show alerts.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
-        if (phoneGranted) {
-            Toast.makeText(context, "Phone call awareness enabled!", Toast.LENGTH_SHORT).show()
+        if (requestedPhone) {
+            if (phoneGranted || hasPhoneStatePermission) {
+                CallAwarenessManager.startMonitoring(context)
+                Toast.makeText(context, "Phone call awareness enabled!", Toast.LENGTH_SHORT).show()
+            } else {
+                val activity = context.findActivity()
+                val shouldShowRationale = activity != null &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(
+                        activity,
+                        Manifest.permission.READ_PHONE_STATE
+                    )
+                if (!shouldShowRationale) {
+                    Toast.makeText(
+                        context,
+                        "Phone permission is blocked. Enable Phone permission in App Settings.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    CallAwarenessManager.openAppSettings(context)
+                }
+            }
         }
     }
 
+    fun triggerTestOrRequestPermission(testType: PendingNotificationTest) {
+        refreshNotificationStatus()
+        if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val activity = context.findActivity()
+            val shouldShowRationale = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                )
+            if (!prefs.hasPromptedNotificationPermission || shouldShowRationale) {
+                prefs.hasPromptedNotificationPermission = true
+                pendingTest = testType
+                permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            } else {
+                Toast.makeText(
+                    context,
+                    "Notification permission is blocked. Enable Notifications in Android Settings.",
+                    Toast.LENGTH_LONG
+                ).show()
+                NotificationHelper.openNotificationSettings(context)
+            }
+            return
+        }
+
+        val result = sendTestNotification(testType)
+        showResultToast(testType, result)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        refreshNotificationStatus()
+    }
+
     LaunchedEffect(Unit) {
+        refreshNotificationStatus()
         val (bH, bM) = SmartAwarenessScheduler.calculateTypicalBedtime(context)
         val (wH, wM) = SmartAwarenessScheduler.calculateTypicalWakeupTime(context)
 
@@ -170,38 +358,79 @@ fun AwarenessSettingsSheet(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Notification permission banner if missing
-            if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Notification permission / system settings banner if blocked
+            val needsPermission = !hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            if (needsPermission || !areSystemNotificationsEnabled || anyChannelDisabled) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notification_permission_banner")
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Notification Permission Needed",
+                            text = when {
+                                needsPermission -> "Notification Permission Needed"
+                                !areSystemNotificationsEnabled -> "Notifications Turned Off in Settings"
+                                else -> "Reminder Category Muted in Settings"
+                            },
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "To receive bedtime reminders, morning missed sleep alerts, and pending sadhana notifications, please allow notifications.",
+                            text = when {
+                                needsPermission -> "Android 13+ requires notification permission to show bedtime reminders, morning missed sleep alerts, and pending sadhana alerts."
+                                !areSystemNotificationsEnabled -> "Notifications are currently disabled for this app in Android System Settings."
+                                else -> "One or more sadhana/sleep reminder categories are turned off in Android Notification Settings."
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                val perms = mutableListOf(Manifest.permission.POST_NOTIFICATIONS)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    perms.add(Manifest.permission.READ_PHONE_STATE)
-                                }
-                                permissionLauncher.launch(perms.toTypedArray())
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Grant Permission")
+                            if (needsPermission) {
+                                Button(
+                                    onClick = {
+                                        val activity = context.findActivity()
+                                        val shouldShowRationale = activity != null &&
+                                            ActivityCompat.shouldShowRequestPermissionRationale(
+                                                activity,
+                                                Manifest.permission.POST_NOTIFICATIONS
+                                            )
+                                        if (!prefs.hasPromptedNotificationPermission || shouldShowRationale) {
+                                            prefs.hasPromptedNotificationPermission = true
+                                            val perms = mutableListOf(Manifest.permission.POST_NOTIFICATIONS)
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                perms.add(Manifest.permission.READ_PHONE_STATE)
+                                            }
+                                            permissionLauncher.launch(perms.toTypedArray())
+                                        } else {
+                                            NotificationHelper.openNotificationSettings(context)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("grant_notification_permission_button")
+                                ) {
+                                    Text("Allow Notifications", fontSize = 12.sp)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    NotificationHelper.openNotificationSettings(context)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_notification_settings_button")
+                            ) {
+                                Text("Open Settings", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -298,16 +527,86 @@ fun AwarenessSettingsSheet(
             SettingToggleRow(
                 icon = Icons.Default.Phone,
                 title = "Phone Call Timer Auto-Pause",
-                subtitle = "Automatically stops reading/sleep timers when you answer a phone call, and sends a notification to resume once your call ends",
+                subtitle = "Automatically stops book reading timers when you answer a phone call, and sends a notification to resume once your call ends",
                 checked = callAwarenessEnabled,
                 onCheckedChange = { isChecked ->
                     callAwarenessEnabled = isChecked
                     prefs.isCallAwarenessEnabled = isChecked
-                    if (isChecked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
+                    if (isChecked && !hasPhoneStatePermission) {
+                        val activity = context.findActivity()
+                        val shouldShowRationale = activity != null &&
+                            ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.READ_PHONE_STATE
+                            )
+                        if (!prefs.hasPromptedPhoneStatePermission || shouldShowRationale) {
+                            prefs.hasPromptedPhoneStatePermission = true
+                            permissionLauncher.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Enable Phone permission in App Settings for call auto-pause.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            CallAwarenessManager.openAppSettings(context)
+                        }
                     }
                 }
             )
+
+            if (callAwarenessEnabled && !hasPhoneStatePermission) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("phone_permission_warning_banner")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "Phone permission is required so incoming calls can stop Book Reading automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val activity = context.findActivity()
+                                    val shouldShowRationale = activity != null &&
+                                        ActivityCompat.shouldShowRequestPermissionRationale(
+                                            activity,
+                                            Manifest.permission.READ_PHONE_STATE
+                                        )
+                                    if (!prefs.hasPromptedPhoneStatePermission || shouldShowRationale) {
+                                        prefs.hasPromptedPhoneStatePermission = true
+                                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_PHONE_STATE))
+                                    } else {
+                                        CallAwarenessManager.openAppSettings(context)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("grant_phone_permission_button")
+                            ) {
+                                Text("Allow Phone", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { CallAwarenessManager.openAppSettings(context) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_phone_settings_button")
+                            ) {
+                                Text("App Settings", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -317,35 +616,35 @@ fun AwarenessSettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FilledTonalButton(
-                    onClick = {
-                        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                        val todayStr = dateFormat.format(Date())
-                        NotificationHelper.showSadhanaPendingNotification(
-                            context = context,
-                            timeOfDay = "Morning",
-                            pendingItems = listOf(
-                                PendingSadhanaItem(1, "CHECKLIST", "Chanting finished at morning"),
-                                PendingSadhanaItem(-101, "READING", "Book Reading"),
-                                PendingSadhanaItem(-102, "LECTURE", "Prabhupada Lecture")
-                            ),
-                            todayDateKey = todayStr
-                        )
-                        Toast.makeText(context, "Sadhana reminder notification sent! Check your notification shade.", Toast.LENGTH_LONG).show()
-                    },
-                    modifier = Modifier.weight(1f)
+                    onClick = { triggerTestOrRequestPermission(PendingNotificationTest.SADHANA) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("test_sadhana_alert_button")
                 ) {
                     Text("Test Sadhana Alert", fontSize = 12.sp)
                 }
 
                 FilledTonalButton(
-                    onClick = {
-                        NotificationHelper.showBedtimeReminderNotification(context, typicalBedtimeStr)
-                        Toast.makeText(context, "Bedtime reminder notification sent!", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.weight(1f)
+                    onClick = { triggerTestOrRequestPermission(PendingNotificationTest.BEDTIME) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("test_bedtime_alert_button")
                 ) {
                     Text("Test Bedtime Alert", fontSize = 12.sp)
                 }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = { triggerTestOrRequestPermission(PendingNotificationTest.MISSED_SLEEP) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("test_missed_sleep_alert_button")
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Test Missed Sleep Alert Notification", fontSize = 12.sp)
             }
         }
     }
