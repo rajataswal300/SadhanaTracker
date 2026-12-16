@@ -74,9 +74,12 @@ fun CustomDurationDialog(
         mutableStateOf((currentCustomRange.lastNDays ?: 10).toString())
     }
 
-    val todayKey = remember { AnalyticsHelper.formatDateKey(System.currentTimeMillis()) }
+    val yesterdayKey = remember {
+        val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        AnalyticsHelper.formatDateKey(cal.timeInMillis)
+    }
     val defaultStartKey = remember {
-        val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -9) }
+        val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -10) }
         AnalyticsHelper.formatDateKey(cal.timeInMillis)
     }
 
@@ -84,7 +87,7 @@ fun CustomDurationDialog(
         mutableStateOf(currentCustomRange.startDateKey ?: defaultStartKey)
     }
     var endDateKey by remember {
-        mutableStateOf(currentCustomRange.endDateKey ?: todayKey)
+        mutableStateOf(currentCustomRange.endDateKey ?: yesterdayKey)
     }
     var pickingStartDate by remember { mutableStateOf(false) }
     var pickingEndDate by remember { mutableStateOf(false) }

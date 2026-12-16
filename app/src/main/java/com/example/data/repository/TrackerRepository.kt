@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.db.ActivityDao
 import com.example.data.db.BookDao
 import com.example.data.firestore.FirestoreSyncRepository
+import com.example.data.firestore.SummaryField
 import com.example.data.model.ActivitySession
 import com.example.data.model.BookEntity
 import com.example.data.model.BookStatus
@@ -217,13 +218,15 @@ class TrackerRepository(
 
         // If this is night sleep starting, also record bedTimePreviousNight on effectiveDateKey
         if (activityType == "SLEEP" && subType == "NIGHT_SLEEP") {
-            val existing = dao.getDailySummaryOnce(effectiveDateKey) ?: DailySummary(dateKey = effectiveDateKey)
-            val updatedSummary = existing.copy(
-                bedTimePreviousNight = timeFormat.format(Date(now)),
-                updatedAtMillis = now
-            )
-            dao.upsertDailySummary(updatedSummary)
-            firestoreSync?.syncSummaryToCloud(updatedSummary)
+            val updatedSummary = summaryMutex.withLock {
+                val existing = dao.getDailySummaryOnce(effectiveDateKey) ?: DailySummary(dateKey = effectiveDateKey)
+                existing.copy(
+                    bedTimePreviousNight = timeFormat.format(Date(now)),
+                    updatedAtMillis = now,
+                    sleepTimesUpdatedAtMillis = now
+                ).also { dao.upsertDailySummary(it) }
+            }
+            firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.SLEEP_TIMES))
         }
         return id
     }
@@ -259,20 +262,27 @@ class TrackerRepository(
 
         // If this was sleep waking up in morning, set wakeUpTime (and bedTimePreviousNight if missing) in DailySummary
         if (session.activityType == "SLEEP") {
-            val existing = dao.getDailySummaryOnce(resolvedDateKey) ?: DailySummary(dateKey = resolvedDateKey)
-            if (existing.wakeUpTime == null || session.subType == "NIGHT_SLEEP") {
-                val resolvedBedTime = if (session.subType == "NIGHT_SLEEP" && existing.bedTimePreviousNight.isNullOrBlank()) {
-                    timeFormat.format(Date(session.startTimeMillis))
+            val updatedSummary = summaryMutex.withLock {
+                val existing = dao.getDailySummaryOnce(resolvedDateKey) ?: DailySummary(dateKey = resolvedDateKey)
+                if (existing.wakeUpTime == null || session.subType == "NIGHT_SLEEP") {
+                    val now = System.currentTimeMillis()
+                    val resolvedBedTime = if (session.subType == "NIGHT_SLEEP" && existing.bedTimePreviousNight.isNullOrBlank()) {
+                        timeFormat.format(Date(session.startTimeMillis))
+                    } else {
+                        existing.bedTimePreviousNight
+                    }
+                    existing.copy(
+                        bedTimePreviousNight = resolvedBedTime,
+                        wakeUpTime = timeFormat.format(Date(endTimeMillis)),
+                        updatedAtMillis = now,
+                        sleepTimesUpdatedAtMillis = now
+                    ).also { dao.upsertDailySummary(it) }
                 } else {
-                    existing.bedTimePreviousNight
+                    null
                 }
-                val updatedSummary = existing.copy(
-                    bedTimePreviousNight = resolvedBedTime,
-                    wakeUpTime = timeFormat.format(Date(endTimeMillis)),
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-                dao.upsertDailySummary(updatedSummary)
-                firestoreSync?.syncSummaryToCloud(updatedSummary)
+            }
+            if (updatedSummary != null) {
+                firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.SLEEP_TIMES))
             }
         }
     }
@@ -296,48 +306,60 @@ class TrackerRepository(
     }
 
     suspend fun setLectureWatched(dateKey: String, watched: Boolean) {
+        val now = System.currentTimeMillis()
         val updatedSummary = summaryMutex.withLock {
             val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
             existing.copy(
                 prabhupadaLectureWatched = watched,
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = now,
+                prabhupadaLectureWatchedUpdatedAtMillis = now
             ).also { dao.upsertDailySummary(it) }
         }
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.LECTURE))
     }
 
     suspend fun setChanted16Rounds(dateKey: String, chanted: Boolean) {
+        val now = System.currentTimeMillis()
         val updatedSummary = summaryMutex.withLock {
             val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
             existing.copy(
                 chanted16Rounds = chanted,
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = now,
+                chanted16RoundsUpdatedAtMillis = now
             ).also { dao.upsertDailySummary(it) }
         }
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.CHANTED))
     }
 
     suspend fun setMayaAttack(dateKey: String, attacked: Boolean) {
+        val now = System.currentTimeMillis()
         val updatedSummary = summaryMutex.withLock {
             val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
             existing.copy(
                 strongMayaAttack = attacked,
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = now,
+                strongMayaAttackUpdatedAtMillis = now
             ).also { dao.upsertDailySummary(it) }
         }
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.MAYA))
     }
 
     suspend fun updateTimes(dateKey: String, bedTime: String?, wakeTime: String?) {
+        val now = System.currentTimeMillis()
         val updatedSummary = summaryMutex.withLock {
             val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
             existing.copy(
                 bedTimePreviousNight = bedTime,
                 wakeUpTime = wakeTime,
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = now,
+                sleepTimesUpdatedAtMillis = now
             ).also { dao.upsertDailySummary(it) }
         }
-        firestoreSync?.syncSummaryToCloud(updatedSummary, syncNullSleepTimes = true)
+        firestoreSync?.syncSummaryToCloud(
+            updatedSummary,
+            syncNullSleepTimes = true,
+            fields = setOf(SummaryField.SLEEP_TIMES)
+        )
 
         if (!bedTime.isNullOrBlank() && !wakeTime.isNullOrBlank()) {
             syncNightSleepSessionFromTimes(dateKey, bedTime, wakeTime)
@@ -406,13 +428,15 @@ class TrackerRepository(
         val now = System.currentTimeMillis()
         val wakeTimeStr = timeFormat.format(Date(now))
 
-        val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
-        val updatedSummary = existing.copy(
-            wakeUpTime = wakeTimeStr,
-            updatedAtMillis = now
-        )
-        dao.upsertDailySummary(updatedSummary)
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        val updatedSummary = summaryMutex.withLock {
+            val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
+            existing.copy(
+                wakeUpTime = wakeTimeStr,
+                updatedAtMillis = now,
+                sleepTimesUpdatedAtMillis = now
+            ).also { dao.upsertDailySummary(it) }
+        }
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.SLEEP_TIMES))
 
         val isBedMissing = updatedSummary.bedTimePreviousNight.isNullOrBlank()
         if (!isBedMissing) {
@@ -422,13 +446,16 @@ class TrackerRepository(
     }
 
     suspend fun recordManualBedtime(dateKey: String, bedTime: String): Boolean {
-        val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
-        val updatedSummary = existing.copy(
-            bedTimePreviousNight = bedTime,
-            updatedAtMillis = System.currentTimeMillis()
-        )
-        dao.upsertDailySummary(updatedSummary)
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        val now = System.currentTimeMillis()
+        val updatedSummary = summaryMutex.withLock {
+            val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
+            existing.copy(
+                bedTimePreviousNight = bedTime,
+                updatedAtMillis = now,
+                sleepTimesUpdatedAtMillis = now
+            ).also { dao.upsertDailySummary(it) }
+        }
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.SLEEP_TIMES))
 
         val isWakeMissing = updatedSummary.wakeUpTime.isNullOrBlank()
         if (!isWakeMissing) {
@@ -457,14 +484,17 @@ class TrackerRepository(
         val inserted = session.copy(id = id)
         firestoreSync?.syncSessionToCloud(inserted)
 
-        val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
-        val updatedSummary = existing.copy(
-            bedTimePreviousNight = bedTime,
-            wakeUpTime = wakeTime,
-            updatedAtMillis = System.currentTimeMillis()
-        )
-        dao.upsertDailySummary(updatedSummary)
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        val now = System.currentTimeMillis()
+        val updatedSummary = summaryMutex.withLock {
+            val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
+            existing.copy(
+                bedTimePreviousNight = bedTime,
+                wakeUpTime = wakeTime,
+                updatedAtMillis = now,
+                sleepTimesUpdatedAtMillis = now
+            ).also { dao.upsertDailySummary(it) }
+        }
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.SLEEP_TIMES))
         return id
     }
 
@@ -487,13 +517,6 @@ class TrackerRepository(
         val id = dao.insertSession(session)
         val inserted = session.copy(id = id)
         firestoreSync?.syncSessionToCloud(inserted)
-
-        val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
-        val updatedSummary = existing.copy(
-            updatedAtMillis = System.currentTimeMillis()
-        )
-        dao.upsertDailySummary(updatedSummary)
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
         return id
     }
 
@@ -519,15 +542,48 @@ class TrackerRepository(
         firestoreSync?.syncSessionToCloud(updated)
 
         if (session.activityType == "SLEEP" && session.subType == "NIGHT_SLEEP") {
-            val existing = dao.getDailySummaryOnce(session.dateKey) ?: DailySummary(dateKey = session.dateKey)
-            val updatedSummary = existing.copy(
-                bedTimePreviousNight = timeFormat.format(Date(startTimeMillis)),
-                wakeUpTime = normalizedEnd?.let { timeFormat.format(Date(it)) },
-                updatedAtMillis = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            val updatedSummary = summaryMutex.withLock {
+                val existing = dao.getDailySummaryOnce(session.dateKey) ?: DailySummary(dateKey = session.dateKey)
+                existing.copy(
+                    bedTimePreviousNight = timeFormat.format(Date(startTimeMillis)),
+                    wakeUpTime = normalizedEnd?.let { timeFormat.format(Date(it)) },
+                    updatedAtMillis = now,
+                    sleepTimesUpdatedAtMillis = now
+                ).also { dao.upsertDailySummary(it) }
+            }
+            firestoreSync?.syncSummaryToCloud(
+                updatedSummary,
+                syncNullSleepTimes = normalizedEnd == null,
+                fields = setOf(SummaryField.SLEEP_TIMES)
             )
-            dao.upsertDailySummary(updatedSummary)
-            firestoreSync?.syncSummaryToCloud(updatedSummary)
         }
+    }
+
+    suspend fun updateReadingSessionTimes(
+        sessionId: Long,
+        startTimeMillis: Long,
+        endTimeMillis: Long?
+    ) {
+        val session = dao.getSessionById(sessionId) ?: return
+        val normalizedEnd = if (endTimeMillis != null) {
+            maxOf(startTimeMillis, endTimeMillis)
+        } else {
+            null
+        }
+        val durationMins = if (normalizedEnd != null) {
+            ((normalizedEnd - startTimeMillis).coerceAtLeast(0L)) / (1000L * 60L)
+        } else {
+            0L
+        }
+
+        val updated = session.copy(
+            startTimeMillis = startTimeMillis,
+            endTimeMillis = normalizedEnd,
+            durationMinutes = durationMins
+        )
+        dao.updateSession(updated)
+        firestoreSync?.syncSessionToCloud(updated)
     }
 
     suspend fun deleteSession(sessionId: Long) {
@@ -538,23 +594,37 @@ class TrackerRepository(
         if (session != null && session.activityType == "SLEEP" && session.subType == "NIGHT_SLEEP") {
             val remainingNightSleep = dao.getSessionsForDateOnce(session.dateKey)
                 .firstOrNull { it.activityType == "SLEEP" && it.subType == "NIGHT_SLEEP" }
-            val existing = dao.getDailySummaryOnce(session.dateKey)
-            if (existing != null) {
-                val updatedSummary = if (remainingNightSleep != null) {
-                    existing.copy(
-                        bedTimePreviousNight = timeFormat.format(Date(remainingNightSleep.startTimeMillis)),
-                        wakeUpTime = remainingNightSleep.endTimeMillis?.let { timeFormat.format(Date(it)) },
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
+            val now = System.currentTimeMillis()
+            val updatedSummary = summaryMutex.withLock {
+                val existing = dao.getDailySummaryOnce(session.dateKey)
+                if (existing != null) {
+                    val updated = if (remainingNightSleep != null) {
+                        existing.copy(
+                            bedTimePreviousNight = timeFormat.format(Date(remainingNightSleep.startTimeMillis)),
+                            wakeUpTime = remainingNightSleep.endTimeMillis?.let { timeFormat.format(Date(it)) },
+                            updatedAtMillis = now,
+                            sleepTimesUpdatedAtMillis = now
+                        )
+                    } else {
+                        existing.copy(
+                            bedTimePreviousNight = null,
+                            wakeUpTime = null,
+                            updatedAtMillis = now,
+                            sleepTimesUpdatedAtMillis = now
+                        )
+                    }
+                    dao.upsertDailySummary(updated)
+                    updated
                 } else {
-                    existing.copy(
-                        bedTimePreviousNight = null,
-                        wakeUpTime = null,
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
+                    null
                 }
-                dao.upsertDailySummary(updatedSummary)
-                firestoreSync?.syncSummaryToCloud(updatedSummary, syncNullSleepTimes = remainingNightSleep == null)
+            }
+            if (updatedSummary != null) {
+                firestoreSync?.syncSummaryToCloud(
+                    updatedSummary,
+                    syncNullSleepTimes = remainingNightSleep == null,
+                    fields = setOf(SummaryField.SLEEP_TIMES)
+                )
             }
         }
     }
@@ -610,6 +680,41 @@ class TrackerRepository(
 
             return Pair(startCal.timeInMillis, endCal.timeInMillis)
         }
+
+        fun resolveEditedReadingTimestamps(
+            dateKey: String,
+            isRunning: Boolean,
+            originalStartMillis: Long,
+            startHour: Int,
+            startMinute: Int,
+            endHour: Int,
+            endMinute: Int
+        ): Pair<Long, Long?> {
+            val df = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+            val baseDate = try { df.parse(dateKey) ?: Date(originalStartMillis) } catch (_: Exception) { Date(originalStartMillis) }
+
+            val startCal = Calendar.getInstance().apply {
+                time = baseDate
+                set(Calendar.HOUR_OF_DAY, startHour)
+                set(Calendar.MINUTE, startMinute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+
+            if (isRunning) {
+                return Pair(startCal.timeInMillis, null)
+            }
+
+            val endCal = Calendar.getInstance().apply {
+                time = baseDate
+                set(Calendar.HOUR_OF_DAY, endHour)
+                set(Calendar.MINUTE, endMinute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+
+            return Pair(startCal.timeInMillis, endCal.timeInMillis)
+        }
     }
 
     suspend fun getLatestPreviousNotes(beforeDateKey: String): Pair<String, String>? {
@@ -622,14 +727,16 @@ class TrackerRepository(
     }
 
     suspend fun updateDailyNotes(dateKey: String, notes: String) {
+        val now = System.currentTimeMillis()
         val updatedSummary = summaryMutex.withLock {
             val existing = dao.getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
             existing.copy(
                 notes = notes,
-                updatedAtMillis = System.currentTimeMillis()
+                updatedAtMillis = now,
+                notesUpdatedAtMillis = now
             ).also { dao.upsertDailySummary(it) }
         }
-        firestoreSync?.syncSummaryToCloud(updatedSummary)
+        firestoreSync?.syncSummaryToCloud(updatedSummary, fields = setOf(SummaryField.NOTES))
     }
 
     fun observeAllSummariesWithNotes(): Flow<List<DailySummary>> =

@@ -27,6 +27,19 @@ data class LecturePlaylistItem(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+data class NapAlarmState(
+    val napDurationMinutes: Int = AwarenessPreferences.DEFAULT_NAP_DURATION_MINUTES,
+    val activeSessionId: Long = -1L,
+    val alarmTriggerAtMillis: Long = 0L,
+    val isRinging: Boolean = false,
+    val isSnoozed: Boolean = false,
+    val isAlarmStoppedKeepSleeping: Boolean = false,
+    val staleFlaggedSessionId: Long = -1L
+) {
+    val hasScheduledAlarm: Boolean
+        get() = activeSessionId > 0L && alarmTriggerAtMillis > 0L && !isRinging && !isAlarmStoppedKeepSleeping
+}
+
 class AwarenessPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("sadhana_awareness_prefs", Context.MODE_PRIVATE)
@@ -77,6 +90,19 @@ class AwarenessPreferences(context: Context) {
 
         private const val KEY_NOTIFICATION_PERMISSION_PROMPTED = "notification_permission_prompted"
         private const val KEY_PHONE_STATE_PERMISSION_PROMPTED = "phone_state_permission_prompted"
+
+        const val DEFAULT_NAP_DURATION_MINUTES = 25
+        const val MIN_NAP_DURATION_MINUTES = 1
+        const val MAX_NAP_DURATION_MINUTES = 240
+        const val DEFAULT_NAP_SNOOZE_MINUTES = 10
+
+        private const val KEY_NAP_DURATION_MINUTES = "nap_duration_minutes"
+        private const val KEY_NAP_ALARM_SESSION_ID = "nap_alarm_session_id"
+        private const val KEY_NAP_ALARM_TRIGGER_AT_MS = "nap_alarm_trigger_at_ms"
+        private const val KEY_NAP_ALARM_IS_RINGING = "nap_alarm_is_ringing"
+        private const val KEY_NAP_ALARM_IS_SNOOZED = "nap_alarm_is_snoozed"
+        private const val KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING = "nap_alarm_stopped_keep_sleeping"
+        private const val KEY_NAP_STALE_FLAGGED_SESSION_ID = "nap_stale_flagged_session_id"
     }
 
     var isSleepReminderEnabled: Boolean
@@ -209,6 +235,83 @@ class AwarenessPreferences(context: Context) {
         listener: SharedPreferences.OnSharedPreferenceChangeListener
     ) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    var napDurationMinutes: Int
+        get() = prefs.getInt(KEY_NAP_DURATION_MINUTES, DEFAULT_NAP_DURATION_MINUTES)
+            .coerceIn(MIN_NAP_DURATION_MINUTES, MAX_NAP_DURATION_MINUTES)
+        set(value) {
+            val clamped = value.coerceIn(MIN_NAP_DURATION_MINUTES, MAX_NAP_DURATION_MINUTES)
+            prefs.edit().putInt(KEY_NAP_DURATION_MINUTES, clamped).apply()
+        }
+
+    var napStaleFlaggedSessionId: Long
+        get() = prefs.getLong(KEY_NAP_STALE_FLAGGED_SESSION_ID, -1L)
+        set(value) {
+            prefs.edit().putLong(KEY_NAP_STALE_FLAGGED_SESSION_ID, value).apply()
+        }
+
+    fun getNapAlarmState(): NapAlarmState {
+        return NapAlarmState(
+            napDurationMinutes = napDurationMinutes,
+            activeSessionId = prefs.getLong(KEY_NAP_ALARM_SESSION_ID, -1L),
+            alarmTriggerAtMillis = prefs.getLong(KEY_NAP_ALARM_TRIGGER_AT_MS, 0L),
+            isRinging = prefs.getBoolean(KEY_NAP_ALARM_IS_RINGING, false),
+            isSnoozed = prefs.getBoolean(KEY_NAP_ALARM_IS_SNOOZED, false),
+            isAlarmStoppedKeepSleeping = prefs.getBoolean(KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING, false),
+            staleFlaggedSessionId = napStaleFlaggedSessionId
+        )
+    }
+
+    fun setTimedNapScheduled(sessionId: Long, triggerAtMillis: Long) {
+        prefs.edit()
+            .putLong(KEY_NAP_ALARM_SESSION_ID, sessionId)
+            .putLong(KEY_NAP_ALARM_TRIGGER_AT_MS, triggerAtMillis)
+            .putBoolean(KEY_NAP_ALARM_IS_RINGING, false)
+            .putBoolean(KEY_NAP_ALARM_IS_SNOOZED, false)
+            .putBoolean(KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING, false)
+            .apply()
+    }
+
+    fun setNapAlarmRinging(sessionId: Long) {
+        prefs.edit()
+            .putLong(KEY_NAP_ALARM_SESSION_ID, sessionId)
+            .putLong(KEY_NAP_ALARM_TRIGGER_AT_MS, 0L)
+            .putBoolean(KEY_NAP_ALARM_IS_RINGING, true)
+            .putBoolean(KEY_NAP_ALARM_IS_SNOOZED, false)
+            .putBoolean(KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING, false)
+            .apply()
+    }
+
+    fun setNapAlarmSnoozed(sessionId: Long, nextTriggerAtMillis: Long) {
+        prefs.edit()
+            .putLong(KEY_NAP_ALARM_SESSION_ID, sessionId)
+            .putLong(KEY_NAP_ALARM_TRIGGER_AT_MS, nextTriggerAtMillis)
+            .putBoolean(KEY_NAP_ALARM_IS_RINGING, false)
+            .putBoolean(KEY_NAP_ALARM_IS_SNOOZED, true)
+            .putBoolean(KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING, false)
+            .apply()
+    }
+
+    fun setNapAlarmStoppedKeepSleeping(sessionId: Long) {
+        prefs.edit()
+            .putLong(KEY_NAP_ALARM_SESSION_ID, sessionId)
+            .putLong(KEY_NAP_ALARM_TRIGGER_AT_MS, 0L)
+            .putBoolean(KEY_NAP_ALARM_IS_RINGING, false)
+            .putBoolean(KEY_NAP_ALARM_IS_SNOOZED, false)
+            .putBoolean(KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING, true)
+            .apply()
+    }
+
+    fun clearNapAlarmState() {
+        prefs.edit()
+            .remove(KEY_NAP_ALARM_SESSION_ID)
+            .remove(KEY_NAP_ALARM_TRIGGER_AT_MS)
+            .remove(KEY_NAP_ALARM_IS_RINGING)
+            .remove(KEY_NAP_ALARM_IS_SNOOZED)
+            .remove(KEY_NAP_ALARM_STOPPED_KEEP_SLEEPING)
+            .remove(KEY_NAP_STALE_FLAGGED_SESSION_ID)
+            .apply()
     }
 
     var lecturePlaylistUrl: String?

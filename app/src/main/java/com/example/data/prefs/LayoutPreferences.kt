@@ -2,7 +2,14 @@ package com.example.data.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.data.model.AppThemeMode
+import com.example.data.model.ConsolidatedShareField
+import com.example.data.model.DailyShareField
+import com.example.data.model.HomeClockSettings
+import com.example.data.model.QuickPulsePosition
 import com.example.data.model.SectionType
+import com.example.data.model.SubScreenAlignment
+import com.example.data.model.SubScreenKey
 
 class LayoutPreferences(context: Context) {
     private val prefs: SharedPreferences =
@@ -15,6 +22,23 @@ class LayoutPreferences(context: Context) {
         private const val KEY_CHECKLIST_DEFAULTS_SEEDED = "key_checklist_defaults_seeded"
         private const val KEY_AUTO_SEEDED_DEFAULT_CHECKLIST_ID = "key_auto_seeded_default_checklist_id"
         private const val KEY_DELETED_CHECKLIST_IDS = "key_deleted_checklist_ids"
+        private const val KEY_DAILY_EXCLUDED_SHARE_FIELDS = "key_daily_excluded_share_fields"
+        private const val KEY_CONSOLIDATED_EXCLUDED_SHARE_FIELDS = "key_consolidated_excluded_share_fields"
+        private const val KEY_DAILY_SHARE_HEADER = "key_daily_share_header"
+        private const val KEY_DAILY_SHARE_FOOTER = "key_daily_share_footer"
+        private const val KEY_DAILY_INCLUDE_APP_FOOTER = "key_daily_include_app_footer"
+        private const val KEY_CONSOLIDATED_SHARE_HEADER = "key_consolidated_share_header"
+        private const val KEY_CONSOLIDATED_SHARE_FOOTER = "key_consolidated_share_footer"
+        private const val KEY_CONSOLIDATED_INCLUDE_APP_FOOTER = "key_consolidated_include_app_footer"
+        private const val KEY_QUICK_PULSE_POSITION = "key_quick_pulse_position"
+        private const val KEY_SUBSCREEN_ALIGNMENT_PREFIX = "key_subscreen_alignment_"
+        private const val KEY_APP_THEME_MODE = "key_app_theme_mode"
+        private const val KEY_DISMISSED_MISSED_SLEEP_DATES = "key_dismissed_missed_sleep_dates"
+        private const val MAX_DISMISSED_MISSED_SLEEP_DATES = 180
+        private const val KEY_HOME_CLOCK_ENABLED = "key_home_clock_enabled"
+        private const val KEY_HOME_CLOCK_SHOW_SECONDS = "key_home_clock_show_seconds"
+        private const val KEY_HOME_CLOCK_CUSTOM_COLOR = "key_home_clock_custom_color"
+        private const val KEY_HOME_CLOCK_FONT_SCALE = "key_home_clock_font_scale"
     }
 
     fun getSelectedBookId(): Long? {
@@ -109,6 +133,182 @@ class LayoutPreferences(context: Context) {
             val updated = current - itemId
             prefs.edit().putString(KEY_DELETED_CHECKLIST_IDS, updated.joinToString(",")).apply()
         }
+    }
+
+    fun getDailyShareFields(): Set<DailyShareField> {
+        val raw = prefs.getString(KEY_DAILY_EXCLUDED_SHARE_FIELDS, null).orEmpty()
+        val excluded = raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { DailyShareField.fromKey(it) }
+            .toSet()
+        return DailyShareField.entries.filterTo(linkedSetOf()) { it !in excluded }
+    }
+
+    fun saveDailyShareFields(included: Set<DailyShareField>) {
+        val excludedRaw = DailyShareField.entries
+            .filter { it !in included }
+            .joinToString(",") { it.name }
+        prefs.edit().putString(KEY_DAILY_EXCLUDED_SHARE_FIELDS, excludedRaw).apply()
+    }
+
+    fun getConsolidatedShareFields(): Set<ConsolidatedShareField> {
+        val raw = prefs.getString(KEY_CONSOLIDATED_EXCLUDED_SHARE_FIELDS, null).orEmpty()
+        val excluded = raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { ConsolidatedShareField.fromKey(it) }
+            .toSet()
+        return ConsolidatedShareField.entries.filterTo(linkedSetOf()) { it !in excluded }
+    }
+
+    fun saveConsolidatedShareFields(included: Set<ConsolidatedShareField>) {
+        val excludedRaw = ConsolidatedShareField.entries
+            .filter { it !in included }
+            .joinToString(",") { it.name }
+        prefs.edit().putString(KEY_CONSOLIDATED_EXCLUDED_SHARE_FIELDS, excludedRaw).apply()
+    }
+
+    fun getDailyShareHeader(): String {
+        return prefs.getString(KEY_DAILY_SHARE_HEADER, "").orEmpty()
+    }
+
+    fun saveDailyShareHeader(header: String) {
+        prefs.edit().putString(KEY_DAILY_SHARE_HEADER, header).apply()
+    }
+
+    fun getDailyShareFooter(): String {
+        return prefs.getString(KEY_DAILY_SHARE_FOOTER, "").orEmpty()
+    }
+
+    fun saveDailyShareFooter(footer: String) {
+        prefs.edit().putString(KEY_DAILY_SHARE_FOOTER, footer).apply()
+    }
+
+    fun isDailyAppFooterIncluded(): Boolean {
+        return prefs.getBoolean(KEY_DAILY_INCLUDE_APP_FOOTER, true)
+    }
+
+    fun saveDailyAppFooterIncluded(included: Boolean) {
+        prefs.edit().putBoolean(KEY_DAILY_INCLUDE_APP_FOOTER, included).apply()
+    }
+
+    fun getConsolidatedShareHeader(): String {
+        return prefs.getString(KEY_CONSOLIDATED_SHARE_HEADER, "").orEmpty()
+    }
+
+    fun saveConsolidatedShareHeader(header: String) {
+        prefs.edit().putString(KEY_CONSOLIDATED_SHARE_HEADER, header).apply()
+    }
+
+    fun getConsolidatedShareFooter(): String {
+        return prefs.getString(KEY_CONSOLIDATED_SHARE_FOOTER, "").orEmpty()
+    }
+
+    fun saveConsolidatedShareFooter(footer: String) {
+        prefs.edit().putString(KEY_CONSOLIDATED_SHARE_FOOTER, footer).apply()
+    }
+
+    fun isConsolidatedAppFooterIncluded(): Boolean {
+        return prefs.getBoolean(KEY_CONSOLIDATED_INCLUDE_APP_FOOTER, true)
+    }
+
+    fun saveConsolidatedAppFooterIncluded(included: Boolean) {
+        prefs.edit().putBoolean(KEY_CONSOLIDATED_INCLUDE_APP_FOOTER, included).apply()
+    }
+
+    fun getQuickPulsePosition(): QuickPulsePosition {
+        val raw = prefs.getString(KEY_QUICK_PULSE_POSITION, null)
+        return QuickPulsePosition.fromKey(raw) ?: QuickPulsePosition.DEFAULT
+    }
+
+    fun saveQuickPulsePosition(position: QuickPulsePosition) {
+        prefs.edit().putString(KEY_QUICK_PULSE_POSITION, position.name).apply()
+    }
+
+    fun getSubScreenAlignment(screen: SubScreenKey): SubScreenAlignment {
+        val raw = prefs.getString("$KEY_SUBSCREEN_ALIGNMENT_PREFIX${screen.prefKey}", null)
+        return SubScreenAlignment.fromKey(raw) ?: SubScreenAlignment.DEFAULT
+    }
+
+    fun saveSubScreenAlignment(screen: SubScreenKey, alignment: SubScreenAlignment) {
+        prefs.edit().putString("$KEY_SUBSCREEN_ALIGNMENT_PREFIX${screen.prefKey}", alignment.name).apply()
+    }
+
+    fun getAppThemeMode(): AppThemeMode {
+        val raw = prefs.getString(KEY_APP_THEME_MODE, null)
+        return AppThemeMode.fromKey(raw) ?: AppThemeMode.DEFAULT
+    }
+
+    fun saveAppThemeMode(mode: AppThemeMode) {
+        prefs.edit().putString(KEY_APP_THEME_MODE, mode.name).apply()
+    }
+
+    fun getHomeClockSettings(): HomeClockSettings {
+        val enabled = prefs.getBoolean(KEY_HOME_CLOCK_ENABLED, false)
+        val showSeconds = prefs.getBoolean(KEY_HOME_CLOCK_SHOW_SECONDS, false)
+        val customColorArgb = if (prefs.contains(KEY_HOME_CLOCK_CUSTOM_COLOR)) {
+            prefs.getInt(KEY_HOME_CLOCK_CUSTOM_COLOR, 0)
+        } else {
+            null
+        }
+        val fontScale = HomeClockSettings.clampFontScale(
+            prefs.getFloat(KEY_HOME_CLOCK_FONT_SCALE, HomeClockSettings.DEFAULT_FONT_SCALE)
+        )
+        return HomeClockSettings(
+            isEnabled = enabled,
+            showSeconds = showSeconds,
+            customColorArgb = customColorArgb,
+            fontScale = fontScale
+        )
+    }
+
+    fun saveHomeClockSettings(settings: HomeClockSettings) {
+        val clampedScale = HomeClockSettings.clampFontScale(settings.fontScale)
+        val editor = prefs.edit()
+            .putBoolean(KEY_HOME_CLOCK_ENABLED, settings.isEnabled)
+            .putBoolean(KEY_HOME_CLOCK_SHOW_SECONDS, settings.showSeconds)
+            .putFloat(KEY_HOME_CLOCK_FONT_SCALE, clampedScale)
+        if (settings.customColorArgb != null) {
+            editor.putInt(KEY_HOME_CLOCK_CUSTOM_COLOR, settings.customColorArgb)
+        } else {
+            editor.remove(KEY_HOME_CLOCK_CUSTOM_COLOR)
+        }
+        editor.apply()
+    }
+
+    fun getDismissedMissedSleepDates(): Set<String> {
+        val raw = prefs.getString(KEY_DISMISSED_MISSED_SLEEP_DATES, null).orEmpty()
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
+    fun dismissMissedSleepDate(dateKey: String) {
+        val clean = dateKey.trim()
+        if (clean.isEmpty()) return
+        saveDismissedMissedSleepDates(getDismissedMissedSleepDates() + clean)
+    }
+
+    fun dismissMissedSleepDates(dateKeys: Collection<String>) {
+        val cleaned = dateKeys.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        saveDismissedMissedSleepDates(getDismissedMissedSleepDates() + cleaned)
+    }
+
+    fun clearDismissedMissedSleepDate(dateKey: String) {
+        val clean = dateKey.trim()
+        if (clean.isEmpty()) return
+        val current = getDismissedMissedSleepDates()
+        if (clean in current) {
+            saveDismissedMissedSleepDates(current - clean)
+        }
+    }
+
+    private fun saveDismissedMissedSleepDates(dates: Set<String>) {
+        val bounded = dates.sortedDescending().take(MAX_DISMISSED_MISSED_SLEEP_DATES)
+        prefs.edit().putString(KEY_DISMISSED_MISSED_SLEEP_DATES, bounded.joinToString(",")).apply()
     }
 
     fun resetToDefault(): List<SectionType> {

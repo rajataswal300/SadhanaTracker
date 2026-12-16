@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.example.data.db.AppDatabase
+import com.example.ui.screens.NapAlarmActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -23,12 +24,20 @@ object SmartAwarenessScheduler {
     const val ACTION_CHECK_SADHANA_MORNING = "com.example.sadhana.ACTION_CHECK_SADHANA_MORNING"
     const val ACTION_CHECK_SADHANA_AFTERNOON = "com.example.sadhana.ACTION_CHECK_SADHANA_AFTERNOON"
     const val ACTION_CHECK_SADHANA_EVENING = "com.example.sadhana.ACTION_CHECK_SADHANA_EVENING"
+    const val ACTION_NAP_ALARM_TRIGGER = "com.example.sadhana.ACTION_NAP_ALARM_TRIGGER"
+    const val ACTION_CHECK_STALE_NAP = "com.example.sadhana.ACTION_CHECK_STALE_NAP"
+    const val EXTRA_NAP_SESSION_ID = "extra_nap_session_id"
+
+    const val STALE_NAP_THRESHOLD_MINUTES = 120L
+    const val STALE_NAP_THRESHOLD_MS = STALE_NAP_THRESHOLD_MINUTES * 60_000L
 
     private const val REQUEST_CODE_BEDTIME = 501
     private const val REQUEST_CODE_MORNING_SLEEP = 502
     private const val REQUEST_CODE_SADHANA_MORNING = 503
     private const val REQUEST_CODE_SADHANA_AFTERNOON = 504
     private const val REQUEST_CODE_SADHANA_EVENING = 505
+    private const val REQUEST_CODE_NAP_ALARM = 506
+    private const val REQUEST_CODE_STALE_NAP = 507
 
     /**
      * Calculates the user's typical bedtime from past history, defaulting to 21:40 (9:40 PM).
@@ -171,6 +180,151 @@ object SmartAwarenessScheduler {
             cancelAlarm(context, alarmManager, ACTION_CHECK_SADHANA_MORNING, REQUEST_CODE_SADHANA_MORNING)
             cancelAlarm(context, alarmManager, ACTION_CHECK_SADHANA_AFTERNOON, REQUEST_CODE_SADHANA_AFTERNOON)
             cancelAlarm(context, alarmManager, ACTION_CHECK_SADHANA_EVENING, REQUEST_CODE_SADHANA_EVENING)
+        }
+
+        // 4. Reconcile active nap alarm & 2-hour stale nap check across reboots/updates
+        try {
+            val db = AppDatabase.getInstance(context)
+            val activeNap = db.activityDao().getActiveSessionsOnce().firstOrNull {
+                it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP")
+            }
+            if (activeNap != null) {
+                val now = System.currentTimeMillis()
+                val napState = prefs.getNapAlarmState()
+                if (napState.activeSessionId == activeNap.id &&
+                    !napState.isAlarmStoppedKeepSleeping &&
+                    !napState.isRinging &&
+                    napState.alarmTriggerAtMillis > 0L
+                ) {
+                    scheduleNapAlarm(context, activeNap.id, maxOf(napState.alarmTriggerAtMillis, now + 1000L))
+                }
+                scheduleStaleNapCheck(context, activeNap.id, activeNap.startTimeMillis)
+            } else {
+                cancelNapAlarm(context)
+                cancelStaleNapCheck(context)
+                val napState = prefs.getNapAlarmState()
+                if (!napState.isRinging && napState.activeSessionId > 0L) {
+                    prefs.clearNapAlarmState()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed reconciling nap alarms", e)
+        }
+    }
+
+    fun scheduleNapAlarm(context: Context, sessionId: Long, triggerAtMillis: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, SadhanaAlarmReceiver::class.java).apply {
+            action = ACTION_NAP_ALARM_TRIGGER
+            putExtra(EXTRA_NAP_SESSION_ID, sessionId)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_NAP_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        try {
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                val showIntent = Intent(context, NapAlarmActivity::class.java).apply {
+                    putExtra(NapAlarmActivity.EXTRA_SESSION_ID, sessionId)
+                }
+                val showPendingIntent = PendingIntent.getActivity(
+                    context,
+                    REQUEST_CODE_NAP_ALARM + 10,
+                    showIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                alarmManager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(triggerAtMillis, showPendingIntent),
+                    pendingIntent
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }
+        } catch (se: SecurityException) {
+            Log.w(TAG, "Exact alarm restricted; using setAndAllowWhileIdle", se)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to schedule nap alarm", e)
+        }
+    }
+
+    fun cancelNapAlarm(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        cancelAlarm(context, alarmManager, ACTION_NAP_ALARM_TRIGGER, REQUEST_CODE_NAP_ALARM)
+    }
+
+    fun scheduleStaleNapCheck(context: Context, sessionId: Long, startTimeMillis: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAtMillis = maxOf(
+            startTimeMillis + STALE_NAP_THRESHOLD_MS,
+            System.currentTimeMillis() + 5_000L
+        )
+        val intent = Intent(context, SadhanaAlarmReceiver::class.java).apply {
+            action = ACTION_CHECK_STALE_NAP
+            putExtra(EXTRA_NAP_SESSION_ID, sessionId)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_STALE_NAP,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to schedule stale nap check", e)
+        }
+    }
+
+    fun cancelStaleNapCheck(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        cancelAlarm(context, alarmManager, ACTION_CHECK_STALE_NAP, REQUEST_CODE_STALE_NAP)
+    }
+
+    suspend fun checkAndTriggerStaleNapFlagIfNeeded(context: Context) = withContext(Dispatchers.IO) {
+        val prefs = AwarenessPreferences(context)
+        try {
+            val db = AppDatabase.getInstance(context)
+            val activeNap = db.activityDao().getActiveSessionsOnce().firstOrNull {
+                it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP")
+            }
+            if (activeNap == null) {
+                NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_STALE_NAP)
+                return@withContext
+            }
+
+            val elapsedMs = (System.currentTimeMillis() - activeNap.startTimeMillis).coerceAtLeast(0L)
+            if (elapsedMs >= STALE_NAP_THRESHOLD_MS && prefs.napStaleFlaggedSessionId != activeNap.id) {
+                if (NotificationHelper.hasNotificationPermission(context)) {
+                    NotificationHelper.showStaleNapMissingEndNotification(
+                        context = context,
+                        sessionId = activeNap.id,
+                        startTimeMillis = activeNap.startTimeMillis,
+                        elapsedMinutes = elapsedMs / 60_000L
+                    )
+                    prefs.napStaleFlaggedSessionId = activeNap.id
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error checking stale nap session", e)
         }
     }
 

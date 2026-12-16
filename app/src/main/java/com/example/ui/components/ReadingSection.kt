@@ -102,6 +102,7 @@ fun ReadingSection(
     onOpenReorder: (() -> Unit)? = null,
     onTagSessionBook: (sessionId: Long, book: BookEntity?) -> Unit = { _, _ -> },
     onAddNewBookAndTag: (sessionId: Long, title: String) -> Unit = { _, _ -> },
+    onUpdateReadingSessionTimes: ((sessionId: Long, startMs: Long, endMs: Long?) -> Unit)? = null,
     interruptedReadingSession: InterruptedSession? = null,
     onContinueInterruptedReading: () -> Unit = {},
     onDismissInterruptedReading: () -> Unit = {}
@@ -110,6 +111,7 @@ fun ReadingSection(
     val awarenessPrefs = remember { AwarenessPreferences(context) }
     val haptics = rememberSadhanaHaptics()
     var sessionToTag by remember { mutableStateOf<ActivitySession?>(null) }
+    var editingSession by remember { mutableStateOf<ActivitySession?>(null) }
     var hasPhonePermission by remember {
         mutableStateOf(CallAwarenessManager.hasPhoneStatePermission(context))
     }
@@ -173,18 +175,11 @@ fun ReadingSection(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Book Reading",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Multiple Sessions in Day",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Book Reading",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -345,10 +340,28 @@ fun ReadingSection(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                            if (onUpdateReadingSessionTimes != null) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.buttonClick()
+                                        editingSession = session
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("edit_reading_session_${session.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Edit reading session",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { onDeleteSession(session.id) },
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(48.dp)
                                     .testTag("delete_reading_session_${session.id}")
                             ) {
                                 Icon(
@@ -515,7 +528,7 @@ fun ReadingSection(
                             } else if (isAppInDarkTheme()) {
                                 BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                             } else {
-                                BorderStroke(1.dp, Color(0xFFE8DFD8))
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             },
                             modifier = Modifier
                                 .clickable {
@@ -533,7 +546,7 @@ fun ReadingSection(
                                 Icon(
                                     imageVector = Icons.Default.MenuBook,
                                     contentDescription = null,
-                                    tint = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -545,7 +558,7 @@ fun ReadingSection(
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -779,6 +792,21 @@ fun ReadingSection(
                 sessionToTag = null
             },
             onDismiss = { sessionToTag = null }
+        )
+    }
+
+    editingSession?.let { targetSession ->
+        EditReadingSessionDialog(
+            session = targetSession,
+            onDismiss = { editingSession = null },
+            onSave = { startMs, endMs ->
+                onUpdateReadingSessionTimes?.invoke(targetSession.id, startMs, endMs)
+                editingSession = null
+            },
+            onDelete = {
+                onDeleteSession(targetSession.id)
+                editingSession = null
+            }
         )
     }
 }

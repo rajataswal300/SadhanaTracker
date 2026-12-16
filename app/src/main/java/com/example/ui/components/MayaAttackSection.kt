@@ -38,6 +38,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.awareness.LecturePlaylistItem
+import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.mayaAlertAccentColor
+import com.example.ui.theme.mayaAlertBannerBackground
 import com.example.ui.theme.sectionCardBorder
 import com.example.ui.theme.sectionCardColors
 import com.example.ui.theme.sectionCardElevation
@@ -68,16 +71,8 @@ fun MayaAttackSection(
     onOpenReorder: (() -> Unit)? = null
 ) {
     val haptics = rememberSadhanaHaptics()
-    val activeColor = Color(0xFFD32F2F)
-    val activeBg = Color(0xFFFFEBEE)
-
-    val hasPlaylist = playlists.isNotEmpty() || (!playlistId.isNullOrBlank() && !playlistUrl.isNullOrBlank())
-    val activeSource = PlaylistSourceHelper.detectSource(playlistUrl, playlistId)
-    val defaultSeriesSubtitle = if (activeSource == PlaylistSource.GOOGLE_DRIVE) {
-        "Shelter Google Drive Playlist"
-    } else {
-        "Shelter YouTube Playlist"
-    }
+    val activeColor = mayaAlertAccentColor()
+    val activeBg = mayaAlertBannerBackground()
 
     Card(
         modifier = Modifier
@@ -120,24 +115,11 @@ fun MayaAttackSection(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Strong Maya Attack",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (hasPlaylist) {
-                                playlistTitle?.takeIf { it.isNotBlank() } ?: defaultSeriesSubtitle
-                            } else {
-                                if (isCurrentDay) "Resets OFF every new day" else "Logged for this date (tap switch to edit)"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Strong Maya Attack",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Row(
@@ -159,7 +141,7 @@ fun MayaAttackSection(
                         modifier = Modifier.testTag("maya_attack_switch_toggle"),
                         enabled = true,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
+                            checkedThumbColor = Color(0xFFF7F1E8),
                             checkedTrackColor = activeColor,
                             uncheckedThumbColor = MaterialTheme.colorScheme.outline,
                             uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -255,7 +237,7 @@ fun MayaAttackSection(
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp
                                 ),
-                                color = Color(0xFFB71C1C)
+                                color = if (isAppInDarkTheme()) Color(0xFFEF9A9A) else Color(0xFF7D2424)
                             )
                         }
                     }

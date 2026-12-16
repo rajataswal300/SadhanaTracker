@@ -57,11 +57,16 @@ fun EditSleepSessionDialog(
     session: ActivitySession,
     onDismiss: () -> Unit,
     onSave: (startMillis: Long, endMillis: Long?) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    initialRecordEndTimeForRunning: Boolean = false
 ) {
     val isNightSleep = session.subType != "NAP" && session.subType != "DAY_NAP"
     val sessionTitle = if (isNightSleep) "Yesterday Night Sleep" else "Daytime Nap"
-    val isRunning = session.endTimeMillis == null
+    val originallyRunning = session.endTimeMillis == null
+    var recordEndTimeManually by remember(session.id, initialRecordEndTimeForRunning) {
+        mutableStateOf(!originallyRunning || initialRecordEndTimeForRunning)
+    }
+    val effectiveIsRunning = originallyRunning && !recordEndTimeManually
 
     val initialStartCal = remember(session.id, session.startTimeMillis) {
         Calendar.getInstance().apply { timeInMillis = session.startTimeMillis }
@@ -87,12 +92,12 @@ fun EditSleepSessionDialog(
         derivedStateOf { formatClockTime(endHour, endMinute) }
     }
 
-    val resolvedPair by remember(session.id, startHour, startMinute, endHour, endMinute) {
+    val resolvedPair by remember(session.id, startHour, startMinute, endHour, endMinute, effectiveIsRunning) {
         derivedStateOf {
             TrackerRepository.resolveEditedSleepTimestamps(
                 dateKey = session.dateKey,
                 isNightSleep = isNightSleep,
-                isRunning = isRunning,
+                isRunning = effectiveIsRunning,
                 originalStartMillis = session.startTimeMillis,
                 startHour = startHour,
                 startMinute = startMinute,
@@ -102,8 +107,8 @@ fun EditSleepSessionDialog(
         }
     }
 
-    val isInvalidNapRange = !isNightSleep && !isRunning && resolvedPair.second != null && resolvedPair.second!! < resolvedPair.first
-    val durationMinutes = if (!isRunning && resolvedPair.second != null && !isInvalidNapRange) {
+    val isInvalidNapRange = !isNightSleep && !effectiveIsRunning && resolvedPair.second != null && resolvedPair.second!! < resolvedPair.first
+    val durationMinutes = if (!effectiveIsRunning && resolvedPair.second != null && !isInvalidNapRange) {
         ((resolvedPair.second!! - resolvedPair.first).coerceAtLeast(0L)) / (1000 * 60)
     } else {
         0L
@@ -147,10 +152,45 @@ fun EditSleepSessionDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isRunning) "Timer currently running" else "Tap a time to adjust with clock picker",
+                            text = if (effectiveIsRunning) {
+                                "Timer currently running"
+                            } else {
+                                "Tap a time to adjust with clock picker"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                if (originallyRunning) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { recordEndTimeManually = !recordEndTimeManually }
+                            .testTag("edit_sleep_toggle_manual_end")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Enter End Time Manually",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (recordEndTimeManually) "On (Finishes Timer)" else "Keep Running",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
 
@@ -201,8 +241,8 @@ fun EditSleepSessionDialog(
                     }
                 }
 
-                // End Time Card (only interactive for completed sessions)
-                if (!isRunning) {
+                // End Time Card (for completed sessions or when entering end time manually for a running session)
+                if (!effectiveIsRunning) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -359,7 +399,7 @@ fun EditSleepSessionDialog(
         )
     }
 
-    if (showEndPicker && !isRunning) {
+    if (showEndPicker && !effectiveIsRunning) {
         SleepEditTimePickerDialog(
             title = if (isNightSleep) "Select Wake-up Time" else "Select Nap End Time",
             initialHour = endHour,

@@ -47,7 +47,12 @@ data class DailySummary(
     val wakeUpTime: String? = null,
     val bedTimePreviousNight: String? = null,
     val notes: String = "",
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val prabhupadaLectureWatchedUpdatedAtMillis: Long = 0L,
+    val chanted16RoundsUpdatedAtMillis: Long = 0L,
+    val strongMayaAttackUpdatedAtMillis: Long = 0L,
+    val sleepTimesUpdatedAtMillis: Long = 0L,
+    val notesUpdatedAtMillis: Long = 0L
 )
 
 @Entity(tableName = "checklist_items")

@@ -133,6 +133,29 @@ class SadhanaAlarmReceiver : BroadcastReceiver() {
                             )
                         }
                     }
+
+                    SmartAwarenessScheduler.ACTION_NAP_ALARM_TRIGGER -> {
+                        val prefs = AwarenessPreferences(context)
+                        val napState = prefs.getNapAlarmState()
+                        val targetId = intent.getLongExtra(SmartAwarenessScheduler.EXTRA_NAP_SESSION_ID, -1L)
+                            .takeIf { it > 0L } ?: napState.activeSessionId
+                        val activeNap = db.activityDao().getActiveSessionsOnce().firstOrNull {
+                            it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP") &&
+                                (targetId <= 0L || it.id == targetId)
+                        }
+                        if (activeNap != null && !napState.isAlarmStoppedKeepSleeping) {
+                            NapAlarmController.triggerNapAlarm(context, activeNap.id)
+                        } else {
+                            NapAlarmController.stopAlarmAudioService(context)
+                            prefs.clearNapAlarmState()
+                        }
+                        return@launch
+                    }
+
+                    SmartAwarenessScheduler.ACTION_CHECK_STALE_NAP -> {
+                        SmartAwarenessScheduler.checkAndTriggerStaleNapFlagIfNeeded(context)
+                        return@launch
+                    }
                 }
 
                 // Reschedule for next occurrence

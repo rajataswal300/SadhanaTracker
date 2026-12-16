@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material3.Icon
@@ -48,18 +49,23 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.chantingAccentColor
+import com.example.ui.theme.lectureAccentColor
+import com.example.ui.theme.mayaAlertAccentColor
 import com.example.ui.viewmodel.AnalyticsHelper
 import com.example.ui.viewmodel.ConsolidatedReport
 import kotlin.math.roundToInt
 
 @Composable
 fun BookReadingTrendChartCard(
-    report: ConsolidatedReport
+    report: ConsolidatedReport,
+    embedded: Boolean = false
 ) {
     val items = report.dailyItems
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -82,23 +88,15 @@ fun BookReadingTrendChartCard(
     }
     val maxMinutes = axisScale.maxValue.coerceAtLeast(40f)
 
-    AnalyticsChartCard(
-        title = "Book Reading Trend",
-        subtitle = "Avg: ${TimerHelpers.formatMinutes(report.averageReadingMinutes.toLong())}/day  •  Total: ${TimerHelpers.formatMinutes(report.totalReadingMinutes)}",
-        icon = Icons.Default.MenuBook,
-        accentColor = primaryColor,
-        trend = report.readingTrend,
-        upIsPositive = true,
-        testTag = "reading_trend_chart_card"
-    ) {
+    val chartContent: @Composable () -> Unit = chartContent@{
         if (items.none { it.readingMinutes > 0 }) {
             Text(
-                text = "No book reading sessions logged in this period yet. Start a reading timer on Today to visualize your momentum.",
+                text = "No book reading sessions logged in this period yet. Start a reading timer on Home to visualize your momentum.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
-            return@AnalyticsChartCard
+            return@chartContent
         }
 
         val selectedItem = selectedIndex?.let { items.getOrNull(it) }
@@ -215,23 +213,47 @@ fun BookReadingTrendChartCard(
             )
         )
     }
+
+    if (embedded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("reading_trend_chart_card")
+        ) {
+            chartContent()
+        }
+    } else {
+        AnalyticsChartCard(
+            title = "Book Reading Trend",
+            subtitle = "Avg: ${TimerHelpers.formatMinutes(report.averageReadingMinutes.toLong())}/day  •  Total: ${TimerHelpers.formatMinutes(report.totalReadingMinutes)}",
+            icon = Icons.Default.MenuBook,
+            accentColor = primaryColor,
+            trend = report.readingTrend,
+            upIsPositive = true,
+            testTag = "reading_trend_chart_card"
+        ) {
+            chartContent()
+        }
+    }
 }
 
 @Composable
 fun MorningChantingTrendChartCard(
-    report: ConsolidatedReport
+    report: ConsolidatedReport,
+    embedded: Boolean = false
 ) {
     val items = report.dailyItems
-    val chantColor = Color(0xFFEF6C00)
-    val trendLineColor = Color(0xFFBF360C)
+    val chantColor = chantingAccentColor()
+    val trendLineColor = MaterialTheme.colorScheme.primary
     val missedStubColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
     val surfaceColor = MaterialTheme.colorScheme.surface
     val textMeasurer = rememberTextMeasurer()
 
-    val rollingPercents = remember(items) {
+    val trendWindowDays = items.size.coerceAtLeast(1)
+    val rollingPercents = remember(items, trendWindowDays) {
         items.indices.map { idx ->
-            val start = maxOf(0, idx - 6)
+            val start = maxOf(0, idx - (trendWindowDays - 1))
             val window = items.subList(start, idx + 1)
             val completed = window.count { it.chanted16Rounds }
             ((completed.toDouble() / window.size.coerceAtLeast(1)) * 100.0).roundToInt().coerceIn(0, 100)
@@ -244,30 +266,22 @@ fun MorningChantingTrendChartCard(
 
     val yLabels = remember { listOf("100%", "75%", "50%", "25%", "0%") }
 
-    AnalyticsChartCard(
-        title = "Chanting Completed at Morning",
-        subtitle = "${report.chanted16RoundsDays}/${report.totalDays} days (${report.chantedConsistencyPercentage}%)  •  Streak: ${report.currentChantingStreakDays}d",
-        icon = Icons.Default.SelfImprovement,
-        accentColor = chantColor,
-        trend = report.chantingTrend,
-        upIsPositive = true,
-        testTag = "morning_chanting_trend_chart_card"
-    ) {
+    val chartContent: @Composable () -> Unit = chartContent@{
         if (items.none { it.chanted16Rounds }) {
             Text(
-                text = "No morning chanting days logged in this period yet. Toggle \"Chanting completed at morning\" in Sadhana to visualize your morning consistency.",
+                text = "No morning chanting days logged in this period yet. Toggle \"Chanting completed at morning\" in Chanting to visualize your morning consistency.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
-            return@AnalyticsChartCard
+            return@chartContent
         }
 
         val selectedItem = selectedIndex?.let { items.getOrNull(it) }
         val selectedRolling = selectedIndex?.let { rollingPercents.getOrNull(it) }
         val bannerText = if (selectedItem != null) {
             val status = if (selectedItem.chanted16Rounds) "Completed at morning ✓" else "Not completed —"
-            val rollingLabel = selectedRolling?.let { " • 7d trend: $it%" } ?: ""
+            val rollingLabel = selectedRolling?.let { " • ${trendWindowDays}d trend: $it%" } ?: ""
             "${selectedItem.displayLabel} ${selectedItem.shortDateLabel}: $status$rollingLabel"
         } else {
             "Tap any day bar to inspect morning chanting status"
@@ -380,7 +394,7 @@ fun MorningChantingTrendChartCard(
                 val isSelected = selectedIndex == idx
                 val dotR = if (isSelected) 5.dp.toPx() else 3.5.dp.toPx()
                 val fill = if (items[idx].chanted16Rounds) chantColor else missedStubColor
-                drawCircle(color = Color.White, radius = dotR + 1.5.dp.toPx(), center = pt)
+                drawCircle(color = surfaceColor, radius = dotR + 1.5.dp.toPx(), center = pt)
                 drawCircle(color = fill, radius = dotR, center = pt)
             }
 
@@ -396,9 +410,232 @@ fun MorningChantingTrendChartCard(
         ChartLegendRow(
             items = listOf(
                 "Morning Chanted" to chantColor,
-                "7d Consistency Trend" to trendLineColor
+                "${trendWindowDays}d Consistency Trend" to trendLineColor
             )
         )
+    }
+
+    if (embedded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("morning_chanting_trend_chart_card")
+        ) {
+            chartContent()
+        }
+    } else {
+        AnalyticsChartCard(
+            title = "Chanting Completed at Morning",
+            subtitle = "${report.chanted16RoundsDays}/${report.totalDays} days (${report.chantedConsistencyPercentage}%)  •  Streak: ${report.currentChantingStreakDays}d",
+            icon = Icons.Default.SelfImprovement,
+            accentColor = chantColor,
+            trend = report.chantingTrend,
+            upIsPositive = true,
+            testTag = "morning_chanting_trend_chart_card"
+        ) {
+            chartContent()
+        }
+    }
+}
+
+@Composable
+fun LectureTrendChartCard(
+    report: ConsolidatedReport,
+    embedded: Boolean = false
+) {
+    val items = report.dailyItems
+    val lectureColor = lectureAccentColor()
+    val trendLineColor = lectureAccentColor()
+    val missedStubColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val textMeasurer = rememberTextMeasurer()
+
+    val trendWindowDays = items.size.coerceAtLeast(1)
+    val rollingPercents = remember(items, trendWindowDays) {
+        items.indices.map { idx ->
+            val start = maxOf(0, idx - (trendWindowDays - 1))
+            val window = items.subList(start, idx + 1)
+            val completed = window.count { it.lectureWatched }
+            ((completed.toDouble() / window.size.coerceAtLeast(1)) * 100.0).roundToInt().coerceIn(0, 100)
+        }
+    }
+
+    var selectedIndex by remember(items) {
+        mutableStateOf<Int?>(items.indexOfLast { it.lectureWatched }.takeIf { it >= 0 } ?: items.lastIndex.takeIf { it >= 0 })
+    }
+
+    val yLabels = remember { listOf("100%", "75%", "50%", "25%", "0%") }
+
+    val chartContent: @Composable () -> Unit = chartContent@{
+        if (items.none { it.lectureWatched }) {
+            Text(
+                text = "No lectures watched logged in this period yet. Mark \"Prabhupada Lecture Watched\" to visualize your listening momentum.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            return@chartContent
+        }
+
+        val selectedItem = selectedIndex?.let { items.getOrNull(it) }
+        val selectedRolling = selectedIndex?.let { rollingPercents.getOrNull(it) }
+        val bannerText = if (selectedItem != null) {
+            val status = if (selectedItem.lectureWatched) "Watched ✓" else "Not watched —"
+            val rollingLabel = selectedRolling?.let { " • ${trendWindowDays}d trend: $it%" } ?: ""
+            "${selectedItem.displayLabel} ${selectedItem.shortDateLabel}: $status$rollingLabel"
+        } else {
+            "Tap any day bar to inspect lecture consistency"
+        }
+
+        SelectedDayInspectionBanner(
+            text = bannerText,
+            accentColor = lectureColor,
+            isSelected = selectedItem != null
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        TimelineChartFrame(
+            items = items,
+            yAxisLabelsTopToBottom = yLabels,
+            chartHeight = 178.dp,
+            topInset = 22.dp,
+            bottomInset = 8.dp,
+            axisWidth = 44.dp,
+            selectedIndex = selectedIndex,
+            onSelectIndex = { selectedIndex = it }
+        ) { colWidth, plotMetrics ->
+            drawHorizontalGridLines(
+                stepCount = yLabels.size,
+                plotMetrics = plotMetrics,
+                gridColor = gridColor
+            )
+
+            val barW = (colWidth * 0.46f).coerceIn(8.dp.toPx(), 24.dp.toPx())
+            val barBottomY = plotMetrics.yForFractionFromBottom(0f)
+            val rollingPts = mutableListOf<Offset>()
+            val labelCandidates = mutableListOf<PointLabelCandidate>()
+
+            items.forEachIndexed { idx, item ->
+                val centerX = colWidth * idx + colWidth / 2f
+                val isSelected = selectedIndex == idx
+                if (isSelected) {
+                    drawRoundRect(
+                        color = lectureColor.copy(alpha = 0.10f),
+                        topLeft = Offset(colWidth * idx + 2.dp.toPx(), plotMetrics.topInsetPx),
+                        size = Size((colWidth - 4.dp.toPx()).coerceAtLeast(1f), plotMetrics.plotHeightPx),
+                        cornerRadius = CornerRadius(8.dp.toPx())
+                    )
+                }
+
+                if (item.lectureWatched) {
+                    val barTopY = plotMetrics.yForFractionFromBottom(1f)
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(lectureColor.copy(alpha = 0.72f), lectureColor.copy(alpha = 0.24f))
+                        ),
+                        topLeft = Offset(centerX - barW / 2f, barTopY),
+                        size = Size(barW, (barBottomY - barTopY).coerceAtLeast(0f)),
+                        cornerRadius = CornerRadius(5.dp.toPx())
+                    )
+                } else {
+                    val stubH = 5.dp.toPx()
+                    drawRoundRect(
+                        color = missedStubColor,
+                        topLeft = Offset(centerX - barW / 2f, barBottomY - stubH),
+                        size = Size(barW, stubH),
+                        cornerRadius = CornerRadius(3.dp.toPx())
+                    )
+                }
+
+                val pct = rollingPercents.getOrElse(idx) { 0 }
+                val ptY = plotMetrics.yForFractionFromBottom(pct / 100f)
+                val pt = Offset(centerX, ptY)
+                rollingPts.add(pt)
+
+                labelCandidates.add(
+                    PointLabelCandidate(
+                        index = idx,
+                        centerX = centerX,
+                        anchorY = ptY,
+                        text = "$pct%",
+                        isSelected = isSelected,
+                        textColor = trendLineColor
+                    )
+                )
+            }
+
+            if (report.consistencyPercentage > 0) {
+                val avgY = plotMetrics.yForFractionFromBottom(report.consistencyPercentage / 100f)
+                drawAverageLineWithBadge(
+                    y = avgY,
+                    label = "Avg ${report.consistencyPercentage}%",
+                    lineColor = trendLineColor,
+                    surfaceColor = surfaceColor,
+                    textMeasurer = textMeasurer
+                )
+            }
+
+            if (rollingPts.size >= 2) {
+                val path = Path().apply {
+                    moveTo(rollingPts.first().x, rollingPts.first().y)
+                    for (i in 1 until rollingPts.size) {
+                        lineTo(rollingPts[i].x, rollingPts[i].y)
+                    }
+                }
+                drawPath(
+                    path = path,
+                    color = trendLineColor,
+                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            rollingPts.forEachIndexed { idx, pt ->
+                val isSelected = selectedIndex == idx
+                val dotR = if (isSelected) 5.dp.toPx() else 3.5.dp.toPx()
+                val fill = if (items[idx].lectureWatched) lectureColor else missedStubColor
+                drawCircle(color = surfaceColor, radius = dotR + 1.5.dp.toPx(), center = pt)
+                drawCircle(color = fill, radius = dotR, center = pt)
+            }
+
+            drawSpaceAwareValueLabels(
+                candidates = labelCandidates,
+                textMeasurer = textMeasurer,
+                surfaceColor = surfaceColor
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ChartLegendRow(
+            items = listOf(
+                "Lecture Watched" to lectureColor,
+                "${trendWindowDays}d Consistency Trend" to trendLineColor
+            )
+        )
+    }
+
+    if (embedded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("lecture_trend_chart_card")
+        ) {
+            chartContent()
+        }
+    } else {
+        AnalyticsChartCard(
+            title = "Lectures Watched Trend",
+            subtitle = "${report.lectureWatchedDays}/${report.totalDays} days (${report.consistencyPercentage}%)  •  Streak: ${report.currentLectureStreakDays}d",
+            icon = Icons.Default.Headphones,
+            accentColor = lectureColor,
+            trend = report.lectureTrend,
+            upIsPositive = true,
+            testTag = "lecture_trend_chart_card"
+        ) {
+            chartContent()
+        }
     }
 }
 
@@ -408,9 +645,9 @@ fun SpiritualHabitsMatrixCard(
     report: ConsolidatedReport
 ) {
     val items = report.dailyItems
-    val chantColor = Color(0xFFEF6C00)
-    val lectureColor = Color(0xFF2E7D32)
-    val mayaAttackColor = Color(0xFFD32F2F)
+    val chantColor = chantingAccentColor()
+    val lectureColor = lectureAccentColor()
+    val mayaAttackColor = mayaAlertAccentColor()
     val protectedDays = (report.totalDays - report.mayaAttackDays).coerceAtLeast(0)
 
     var selectedIndex by remember(items) {
@@ -617,14 +854,14 @@ private fun HabitRowDots(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Attacked",
-                            tint = Color.White,
+                            tint = Color(0xFFF7F1E8),
                             modifier = Modifier.size(11.dp)
                         )
                     } else if (positive) {
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = "Completed",
-                            tint = Color.White,
+                            tint = Color(0xFFF7F1E8),
                             modifier = Modifier.size(11.dp)
                         )
                     }
@@ -655,10 +892,11 @@ private fun HabitSummaryPill(
 
 @Composable
 fun ChecklistCompletionTrendCard(
-    report: ConsolidatedReport
+    report: ConsolidatedReport,
+    embedded: Boolean = false
 ) {
     val items = report.dailyItems
-    val sageColor = Color(0xFF2E7D32)
+    val sageColor = lectureAccentColor()
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
     val surfaceColor = MaterialTheme.colorScheme.surface
     val textMeasurer = rememberTextMeasurer()
@@ -669,15 +907,7 @@ fun ChecklistCompletionTrendCard(
 
     val checklistYLabels = remember { listOf("100%", "75%", "50%", "25%", "0%") }
 
-    AnalyticsChartCard(
-        title = "Daily Checklist Completion",
-        subtitle = "Avg: ${report.averageChecklistPercent}% completion across ${report.totalDays} days",
-        icon = Icons.Default.FactCheck,
-        accentColor = sageColor,
-        trend = report.checklistTrend,
-        upIsPositive = true,
-        testTag = "checklist_trend_chart_card"
-    ) {
+    val chartContent: @Composable () -> Unit = chartContent@{
         if (items.all { it.checklistTotalCount == 0 }) {
             Text(
                 text = "Add tasks in Daily Todo to track your daily completion rate over time.",
@@ -685,7 +915,7 @@ fun ChecklistCompletionTrendCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
-            return@AnalyticsChartCard
+            return@chartContent
         }
 
         val selectedItem = selectedIndex?.let { items.getOrNull(it) }
@@ -765,7 +995,7 @@ fun ChecklistCompletionTrendCard(
                     )
                 }
                 val r = if (isSelected) 5.dp.toPx() else 3.5.dp.toPx()
-                drawCircle(color = Color.White, radius = r + 1.5.dp.toPx(), center = pt)
+                drawCircle(color = surfaceColor, radius = r + 1.5.dp.toPx(), center = pt)
                 drawCircle(color = sageColor, radius = r, center = pt)
 
                 labelCandidates.add(
@@ -785,6 +1015,28 @@ fun ChecklistCompletionTrendCard(
                 textMeasurer = textMeasurer,
                 surfaceColor = surfaceColor
             )
+        }
+    }
+
+    if (embedded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("checklist_trend_chart_card")
+        ) {
+            chartContent()
+        }
+    } else {
+        AnalyticsChartCard(
+            title = "Daily Checklist Completion",
+            subtitle = "Avg: ${report.averageChecklistPercent}% completion across ${report.totalDays} days",
+            icon = Icons.Default.FactCheck,
+            accentColor = sageColor,
+            trend = report.checklistTrend,
+            upIsPositive = true,
+            testTag = "checklist_trend_chart_card"
+        ) {
+            chartContent()
         }
     }
 }

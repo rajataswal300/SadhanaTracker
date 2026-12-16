@@ -69,13 +69,6 @@ fun LectureSection(
     onOpenReorder: (() -> Unit)? = null
 ) {
     val haptics = rememberSadhanaHaptics()
-    val hasPlaylist = playlists.isNotEmpty() || (!playlistId.isNullOrBlank() && !playlistUrl.isNullOrBlank())
-    val activeSource = PlaylistSourceHelper.detectSource(playlistUrl, playlistId)
-    val defaultSeriesSubtitle = if (activeSource == PlaylistSource.GOOGLE_DRIVE) {
-        "Google Drive Video Series"
-    } else {
-        "YouTube Playlist Series"
-    }
 
     Card(
         modifier = Modifier
@@ -115,24 +108,11 @@ fun LectureSection(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Prabhupada Lectures",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (hasPlaylist) {
-                                playlistTitle?.takeIf { it.isNotBlank() } ?: defaultSeriesSubtitle
-                            } else {
-                                if (isCurrentDay) "Watched today? (Resets OFF daily)" else "Logged for this date (tap switch to edit)"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Prabhupada Lectures",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Row(

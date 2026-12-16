@@ -15,6 +15,7 @@ import com.example.data.model.DailySummary
 import com.example.data.prefs.LayoutPreferences
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -25,12 +26,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+
+enum class SummaryField {
+    CHANTED,
+    LECTURE,
+    MAYA,
+    SLEEP_TIMES,
+    NOTES
+}
 
 enum class SyncStatus {
     IDLE,
@@ -64,10 +75,64 @@ class FirestoreSyncRepository(
     private val tag = "FirestoreSync"
 
     companion object {
+        internal fun parseDailySummaryDoc(doc: DocumentSnapshot): DailySummary {
+            val dateKey = doc.getString("dateKey") ?: doc.id
+            val updatedAt = doc.getLong("updatedAtMillis") ?: 0L
+            return DailySummary(
+                dateKey = dateKey,
+                prabhupadaLectureWatched = doc.getBoolean("prabhupadaLectureWatched") ?: false,
+                chanted16Rounds = doc.getBoolean("chanted16Rounds") ?: false,
+                strongMayaAttack = doc.getBoolean("strongMayaAttack") ?: false,
+                wakeUpTime = doc.getString("wakeUpTime"),
+                bedTimePreviousNight = doc.getString("bedTimePreviousNight"),
+                notes = doc.getString("notes") ?: "",
+                updatedAtMillis = updatedAt,
+                prabhupadaLectureWatchedUpdatedAtMillis = doc.getLong("prabhupadaLectureWatchedUpdatedAtMillis") ?: 0L,
+                chanted16RoundsUpdatedAtMillis = doc.getLong("chanted16RoundsUpdatedAtMillis") ?: 0L,
+                strongMayaAttackUpdatedAtMillis = doc.getLong("strongMayaAttackUpdatedAtMillis") ?: 0L,
+                sleepTimesUpdatedAtMillis = doc.getLong("sleepTimesUpdatedAtMillis") ?: 0L,
+                notesUpdatedAtMillis = doc.getLong("notesUpdatedAtMillis") ?: 0L
+            )
+        }
+
         internal fun buildDailySummaryPayload(
             summary: DailySummary,
-            includeNullSleepTimes: Boolean = false
+            includeNullSleepTimes: Boolean = false,
+            fields: Set<SummaryField>? = null
         ): HashMap<String, Any?> {
+            if (fields != null && fields.isNotEmpty()) {
+                val data = hashMapOf<String, Any?>(
+                    "dateKey" to summary.dateKey,
+                    "updatedAtMillis" to summary.updatedAtMillis
+                )
+                if (SummaryField.CHANTED in fields) {
+                    data["chanted16Rounds"] = summary.chanted16Rounds
+                    data["chanted16RoundsUpdatedAtMillis"] = maxOf(summary.chanted16RoundsUpdatedAtMillis, summary.updatedAtMillis)
+                }
+                if (SummaryField.LECTURE in fields) {
+                    data["prabhupadaLectureWatched"] = summary.prabhupadaLectureWatched
+                    data["prabhupadaLectureWatchedUpdatedAtMillis"] = maxOf(summary.prabhupadaLectureWatchedUpdatedAtMillis, summary.updatedAtMillis)
+                }
+                if (SummaryField.MAYA in fields) {
+                    data["strongMayaAttack"] = summary.strongMayaAttack
+                    data["strongMayaAttackUpdatedAtMillis"] = maxOf(summary.strongMayaAttackUpdatedAtMillis, summary.updatedAtMillis)
+                }
+                if (SummaryField.NOTES in fields) {
+                    data["notes"] = summary.notes
+                    data["notesUpdatedAtMillis"] = maxOf(summary.notesUpdatedAtMillis, summary.updatedAtMillis)
+                }
+                if (SummaryField.SLEEP_TIMES in fields) {
+                    if (summary.wakeUpTime != null || includeNullSleepTimes) {
+                        data["wakeUpTime"] = summary.wakeUpTime
+                    }
+                    if (summary.bedTimePreviousNight != null || includeNullSleepTimes) {
+                        data["bedTimePreviousNight"] = summary.bedTimePreviousNight
+                    }
+                    data["sleepTimesUpdatedAtMillis"] = maxOf(summary.sleepTimesUpdatedAtMillis, summary.updatedAtMillis)
+                }
+                return data
+            }
+
             val data = hashMapOf<String, Any?>(
                 "dateKey" to summary.dateKey,
                 "prabhupadaLectureWatched" to summary.prabhupadaLectureWatched,
@@ -76,6 +141,21 @@ class FirestoreSyncRepository(
                 "notes" to summary.notes,
                 "updatedAtMillis" to summary.updatedAtMillis
             )
+            if (summary.prabhupadaLectureWatchedUpdatedAtMillis > 0L) {
+                data["prabhupadaLectureWatchedUpdatedAtMillis"] = summary.prabhupadaLectureWatchedUpdatedAtMillis
+            }
+            if (summary.chanted16RoundsUpdatedAtMillis > 0L) {
+                data["chanted16RoundsUpdatedAtMillis"] = summary.chanted16RoundsUpdatedAtMillis
+            }
+            if (summary.strongMayaAttackUpdatedAtMillis > 0L) {
+                data["strongMayaAttackUpdatedAtMillis"] = summary.strongMayaAttackUpdatedAtMillis
+            }
+            if (summary.sleepTimesUpdatedAtMillis > 0L) {
+                data["sleepTimesUpdatedAtMillis"] = summary.sleepTimesUpdatedAtMillis
+            }
+            if (summary.notesUpdatedAtMillis > 0L) {
+                data["notesUpdatedAtMillis"] = summary.notesUpdatedAtMillis
+            }
             if (summary.wakeUpTime != null || includeNullSleepTimes) {
                 data["wakeUpTime"] = summary.wakeUpTime
             }
@@ -83,6 +163,101 @@ class FirestoreSyncRepository(
                 data["bedTimePreviousNight"] = summary.bedTimePreviousNight
             }
             return data
+        }
+
+        internal fun buildIncrementalSummaryUploadPayload(
+            local: DailySummary,
+            remote: DailySummary?
+        ): HashMap<String, Any?>? {
+            if (remote == null) {
+                return buildDailySummaryPayload(local, includeNullSleepTimes = false)
+            }
+            val data = hashMapOf<String, Any?>()
+
+            val localChantedNewer = local.chanted16RoundsUpdatedAtMillis > remote.chanted16RoundsUpdatedAtMillis ||
+                (local.chanted16RoundsUpdatedAtMillis == 0L && remote.chanted16RoundsUpdatedAtMillis == 0L &&
+                    local.updatedAtMillis > remote.updatedAtMillis && local.chanted16Rounds != remote.chanted16Rounds)
+            if (localChantedNewer) {
+                data["chanted16Rounds"] = local.chanted16Rounds
+                if (local.chanted16RoundsUpdatedAtMillis > 0L) {
+                    data["chanted16RoundsUpdatedAtMillis"] = local.chanted16RoundsUpdatedAtMillis
+                }
+            }
+
+            val localLectureNewer = local.prabhupadaLectureWatchedUpdatedAtMillis > remote.prabhupadaLectureWatchedUpdatedAtMillis ||
+                (local.prabhupadaLectureWatchedUpdatedAtMillis == 0L && remote.prabhupadaLectureWatchedUpdatedAtMillis == 0L &&
+                    local.updatedAtMillis > remote.updatedAtMillis && local.prabhupadaLectureWatched != remote.prabhupadaLectureWatched)
+            if (localLectureNewer) {
+                data["prabhupadaLectureWatched"] = local.prabhupadaLectureWatched
+                if (local.prabhupadaLectureWatchedUpdatedAtMillis > 0L) {
+                    data["prabhupadaLectureWatchedUpdatedAtMillis"] = local.prabhupadaLectureWatchedUpdatedAtMillis
+                }
+            }
+
+            val localMayaNewer = local.strongMayaAttackUpdatedAtMillis > remote.strongMayaAttackUpdatedAtMillis ||
+                (local.strongMayaAttackUpdatedAtMillis == 0L && remote.strongMayaAttackUpdatedAtMillis == 0L &&
+                    local.updatedAtMillis > remote.updatedAtMillis && local.strongMayaAttack != remote.strongMayaAttack)
+            if (localMayaNewer) {
+                data["strongMayaAttack"] = local.strongMayaAttack
+                if (local.strongMayaAttackUpdatedAtMillis > 0L) {
+                    data["strongMayaAttackUpdatedAtMillis"] = local.strongMayaAttackUpdatedAtMillis
+                }
+            }
+
+            val localNotesNewer = local.notesUpdatedAtMillis > remote.notesUpdatedAtMillis ||
+                (remote.notes.isBlank() && local.notes.isNotBlank()) ||
+                (local.notesUpdatedAtMillis == 0L && remote.notesUpdatedAtMillis == 0L &&
+                    local.updatedAtMillis > remote.updatedAtMillis && local.notes.isNotBlank() && local.notes != remote.notes)
+            if (localNotesNewer) {
+                data["notes"] = local.notes
+                if (local.notesUpdatedAtMillis > 0L) {
+                    data["notesUpdatedAtMillis"] = local.notesUpdatedAtMillis
+                }
+            }
+
+            val localSleepNewer = local.sleepTimesUpdatedAtMillis > remote.sleepTimesUpdatedAtMillis ||
+                (remote.bedTimePreviousNight.isNullOrBlank() && !local.bedTimePreviousNight.isNullOrBlank()) ||
+                (remote.wakeUpTime.isNullOrBlank() && !local.wakeUpTime.isNullOrBlank())
+            if (localSleepNewer) {
+                if (!local.bedTimePreviousNight.isNullOrBlank()) {
+                    data["bedTimePreviousNight"] = local.bedTimePreviousNight
+                }
+                if (!local.wakeUpTime.isNullOrBlank()) {
+                    data["wakeUpTime"] = local.wakeUpTime
+                }
+                if (local.sleepTimesUpdatedAtMillis > 0L) {
+                    data["sleepTimesUpdatedAtMillis"] = local.sleepTimesUpdatedAtMillis
+                }
+            }
+
+            if (data.isEmpty()) return null
+            data["dateKey"] = local.dateKey
+            data["updatedAtMillis"] = maxOf(local.updatedAtMillis, remote.updatedAtMillis)
+            return data
+        }
+
+        private fun mergeBooleanField(
+            localValue: Boolean,
+            localFieldTs: Long,
+            remoteValue: Boolean,
+            remoteFieldTs: Long,
+            localDocTs: Long,
+            remoteDocTs: Long
+        ): Boolean = when {
+            localFieldTs > 0L && remoteFieldTs > 0L -> when {
+                remoteFieldTs > localFieldTs -> remoteValue
+                localFieldTs > remoteFieldTs -> localValue
+                else -> localValue || remoteValue
+            }
+            remoteFieldTs > 0L && localFieldTs == 0L -> remoteValue
+            localFieldTs > 0L && remoteFieldTs == 0L ->
+                if (remoteValue && !localValue && remoteDocTs > localFieldTs) true else localValue
+            else ->
+                if (remoteDocTs > localDocTs) {
+                    remoteValue
+                } else {
+                    localValue || (remoteValue && localDocTs == remoteDocTs)
+                }
         }
 
         internal fun findPreferredNightSleepByDate(sessions: List<ActivitySession>): Map<String, ActivitySession> {
@@ -116,22 +291,39 @@ class FirestoreSyncRepository(
 
             val remoteIsNewer = remote.updatedAtMillis > local.updatedAtMillis
 
-            val mergedLecture = if (remoteIsNewer) {
-                remote.prabhupadaLectureWatched
-            } else {
-                local.prabhupadaLectureWatched || (remote.prabhupadaLectureWatched && local.updatedAtMillis == remote.updatedAtMillis)
-            }
-            val mergedChanted = if (remoteIsNewer) {
-                remote.chanted16Rounds
-            } else {
-                local.chanted16Rounds || (remote.chanted16Rounds && local.updatedAtMillis == remote.updatedAtMillis)
-            }
-            val mergedMaya = if (remoteIsNewer) {
-                remote.strongMayaAttack
-            } else {
-                local.strongMayaAttack
-            }
+            val mergedLecture = mergeBooleanField(
+                localValue = local.prabhupadaLectureWatched,
+                localFieldTs = local.prabhupadaLectureWatchedUpdatedAtMillis,
+                remoteValue = remote.prabhupadaLectureWatched,
+                remoteFieldTs = remote.prabhupadaLectureWatchedUpdatedAtMillis,
+                localDocTs = local.updatedAtMillis,
+                remoteDocTs = remote.updatedAtMillis
+            )
+            val mergedChanted = mergeBooleanField(
+                localValue = local.chanted16Rounds,
+                localFieldTs = local.chanted16RoundsUpdatedAtMillis,
+                remoteValue = remote.chanted16Rounds,
+                remoteFieldTs = remote.chanted16RoundsUpdatedAtMillis,
+                localDocTs = local.updatedAtMillis,
+                remoteDocTs = remote.updatedAtMillis
+            )
+            val mergedMaya = mergeBooleanField(
+                localValue = local.strongMayaAttack,
+                localFieldTs = local.strongMayaAttackUpdatedAtMillis,
+                remoteValue = remote.strongMayaAttack,
+                remoteFieldTs = remote.strongMayaAttackUpdatedAtMillis,
+                localDocTs = local.updatedAtMillis,
+                remoteDocTs = remote.updatedAtMillis
+            )
+
             val mergedNotes = when {
+                local.notesUpdatedAtMillis > 0L || remote.notesUpdatedAtMillis > 0L -> when {
+                    remote.notesUpdatedAtMillis > local.notesUpdatedAtMillis && (remote.notes.isNotBlank() || local.notes.isBlank()) -> remote.notes
+                    local.notesUpdatedAtMillis > remote.notesUpdatedAtMillis && (local.notes.isNotBlank() || remote.notes.isBlank()) -> local.notes
+                    remote.notes.isNotBlank() && local.notes.isBlank() -> remote.notes
+                    local.notes.isNotBlank() -> local.notes
+                    else -> remote.notes
+                }
                 remoteIsNewer && remote.notes.isNotBlank() -> remote.notes
                 local.notes.isNotBlank() -> local.notes
                 else -> remote.notes
@@ -142,16 +334,22 @@ class FirestoreSyncRepository(
             val remoteWake = remote.wakeUpTime?.takeIf { it.isNotBlank() }
             val localWake = local.wakeUpTime?.takeIf { it.isNotBlank() }
 
+            val remoteSleepNewer = when {
+                local.sleepTimesUpdatedAtMillis > 0L || remote.sleepTimesUpdatedAtMillis > 0L ->
+                    remote.sleepTimesUpdatedAtMillis > local.sleepTimesUpdatedAtMillis
+                else -> remoteIsNewer
+            }
+
             val mergedBed = if (nightSleepForDate != null) {
-                (if (remoteIsNewer) remoteBed ?: localBed else localBed ?: remoteBed) ?: sessionBed
+                (if (remoteSleepNewer) remoteBed ?: localBed else localBed ?: remoteBed) ?: sessionBed
             } else {
-                if (remoteIsNewer) remoteBed else (localBed ?: remoteBed)
+                if (remoteSleepNewer) remoteBed ?: localBed else (localBed ?: remoteBed)
             }
 
             val mergedWake = if (nightSleepForDate != null) {
-                (if (remoteIsNewer) remoteWake ?: localWake else localWake ?: remoteWake) ?: sessionWake
+                (if (remoteSleepNewer) remoteWake ?: localWake else localWake ?: remoteWake) ?: sessionWake
             } else {
-                if (remoteIsNewer) remoteWake else (localWake ?: remoteWake)
+                if (remoteSleepNewer) remoteWake ?: localWake else (localWake ?: remoteWake)
             }
 
             return DailySummary(
@@ -162,7 +360,27 @@ class FirestoreSyncRepository(
                 wakeUpTime = mergedWake,
                 bedTimePreviousNight = mergedBed,
                 notes = mergedNotes,
-                updatedAtMillis = maxOf(local.updatedAtMillis, remote.updatedAtMillis)
+                updatedAtMillis = maxOf(local.updatedAtMillis, remote.updatedAtMillis),
+                prabhupadaLectureWatchedUpdatedAtMillis = maxOf(
+                    local.prabhupadaLectureWatchedUpdatedAtMillis,
+                    remote.prabhupadaLectureWatchedUpdatedAtMillis
+                ),
+                chanted16RoundsUpdatedAtMillis = maxOf(
+                    local.chanted16RoundsUpdatedAtMillis,
+                    remote.chanted16RoundsUpdatedAtMillis
+                ),
+                strongMayaAttackUpdatedAtMillis = maxOf(
+                    local.strongMayaAttackUpdatedAtMillis,
+                    remote.strongMayaAttackUpdatedAtMillis
+                ),
+                sleepTimesUpdatedAtMillis = maxOf(
+                    local.sleepTimesUpdatedAtMillis,
+                    remote.sleepTimesUpdatedAtMillis
+                ),
+                notesUpdatedAtMillis = maxOf(
+                    local.notesUpdatedAtMillis,
+                    remote.notesUpdatedAtMillis
+                )
             )
         }
     }
@@ -214,7 +432,11 @@ class FirestoreSyncRepository(
 
     private val activeListeners = mutableListOf<ListenerRegistration>()
     private val pendingChecklistUploadIds = Collections.synchronizedSet(mutableSetOf<Long>())
+    private val dailySummarySyncMutex = Mutex()
     private var activeUserId: String? = null
+
+    fun hasActiveSyncListeners(userId: String): Boolean =
+        activeUserId == userId && activeListeners.isNotEmpty()
 
     private fun resolveUid(): String? = activeUserId ?: try {
         FirebaseAuth.getInstance().currentUser?.uid
@@ -230,15 +452,13 @@ class FirestoreSyncRepository(
         activeUserId = userId
         _syncStatus.value = SyncStatus.SYNCING
 
+        // Attach real-time snapshot listeners immediately so cloud updates flow even if initial upload hits a transient error
+        attachListeners(userId, scope)
+
         scope.launch(Dispatchers.IO) {
             try {
-                // 1. Initial bidirectional merge: push existing local records to Firestore
+                // Initial bidirectional merge: push existing local records to Firestore & pull missing cloud data
                 uploadLocalDataToCloud(userId)
-
-                // 2. Attach real-time snapshot listeners to keep local Room in sync with Firestore
-                withContext(Dispatchers.Main) {
-                    attachListeners(userId, scope)
-                }
                 _syncStatus.value = SyncStatus.SYNCED
                 _lastSyncTimeMillis.value = System.currentTimeMillis()
             } catch (e: Exception) {
@@ -333,24 +553,13 @@ class FirestoreSyncRepository(
                 }
             }
 
-            // 2. Bidirectional daily_summaries sync (merge field-by-field before uploading, never wipe sleep times with null)
-            val allLocalSessionsNow = activityDao.getAllSessionsOnce()
-            val nightSleepByDate = findPreferredNightSleepByDate(allLocalSessionsNow)
+            // 2. Bidirectional daily_summaries sync (merge field-by-field before uploading, never wipe sleep times or remote toggles)
             val remoteSummariesMap = try {
                 val remoteSummariesSnap = userDoc.collection("daily_summaries").get().await()
                 remoteSummariesSnap.documents.mapNotNull { doc ->
                     try {
-                        val dateKey = doc.getString("dateKey") ?: doc.id
-                        dateKey to DailySummary(
-                            dateKey = dateKey,
-                            prabhupadaLectureWatched = doc.getBoolean("prabhupadaLectureWatched") ?: false,
-                            chanted16Rounds = doc.getBoolean("chanted16Rounds") ?: false,
-                            strongMayaAttack = doc.getBoolean("strongMayaAttack") ?: false,
-                            wakeUpTime = doc.getString("wakeUpTime"),
-                            bedTimePreviousNight = doc.getString("bedTimePreviousNight"),
-                            notes = doc.getString("notes") ?: "",
-                            updatedAtMillis = doc.getLong("updatedAtMillis") ?: 0L
-                        )
+                        val summary = parseDailySummaryDoc(doc)
+                        summary.dateKey to summary
                     } catch (_: Exception) {
                         null
                     }
@@ -360,32 +569,34 @@ class FirestoreSyncRepository(
                 emptyMap()
             }
 
-            val localSummariesByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
-            val mergedFromRemote = mutableListOf<DailySummary>()
-            for ((dateKey, remote) in remoteSummariesMap) {
-                val local = localSummariesByDate[dateKey]
-                val merged = mergeDailySummary(local, remote, nightSleepByDate[dateKey])
-                if (local == null || merged != local) {
-                    mergedFromRemote.add(merged)
+            val summariesToUpload = dailySummarySyncMutex.withLock {
+                val allLocalSessionsNow = activityDao.getAllSessionsOnce()
+                val nightSleepByDate = findPreferredNightSleepByDate(allLocalSessionsNow)
+                val localSummariesByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
+                val mergedFromRemote = mutableListOf<DailySummary>()
+                for ((dateKey, remote) in remoteSummariesMap) {
+                    val local = localSummariesByDate[dateKey]
+                    val merged = mergeDailySummary(local, remote, nightSleepByDate[dateKey])
+                    if (local == null || merged != local) {
+                        mergedFromRemote.add(merged)
+                    }
                 }
-            }
-            if (mergedFromRemote.isNotEmpty()) {
-                activityDao.upsertDailySummaries(mergedFromRemote)
+                if (mergedFromRemote.isNotEmpty()) {
+                    activityDao.upsertDailySummaries(mergedFromRemote)
+                }
+
+                // Upload only fields that are new or genuinely newer on local
+                activityDao.getAllDailySummariesOnce().mapNotNull { summary ->
+                    val remote = remoteSummariesMap[summary.dateKey]
+                    val payload = buildIncrementalSummaryUploadPayload(summary, remote)
+                    if (payload != null) summary.dateKey to payload else null
+                }
             }
 
-            // Upload local summaries that are new or have missing/newer cloud data (without writing null sleep times)
-            val refreshedLocalSummaries = activityDao.getAllDailySummariesOnce()
-            for (summary in refreshedLocalSummaries) {
-                val remote = remoteSummariesMap[summary.dateKey]
-                val shouldUpload = remote == null ||
-                    summary.updatedAtMillis > remote.updatedAtMillis ||
-                    (remote.bedTimePreviousNight.isNullOrBlank() && !summary.bedTimePreviousNight.isNullOrBlank()) ||
-                    (remote.wakeUpTime.isNullOrBlank() && !summary.wakeUpTime.isNullOrBlank())
-                if (shouldUpload) {
-                    userDoc.collection("daily_summaries")
-                        .document(summary.dateKey)
-                        .set(buildDailySummaryPayload(summary, includeNullSleepTimes = false), SetOptions.merge())
-                }
+            for ((dateKey, payload) in summariesToUpload) {
+                userDoc.collection("daily_summaries")
+                    .document(dateKey)
+                    .set(payload, SetOptions.merge())
             }
 
             // 3. Reconcile any NIGHT_SLEEP sessions whose summary sleep times are missing
@@ -724,30 +935,23 @@ class FirestoreSyncRepository(
                     scope.launch(Dispatchers.IO) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             try {
-                                DailySummary(
-                                    dateKey = doc.getString("dateKey") ?: doc.id,
-                                    prabhupadaLectureWatched = doc.getBoolean("prabhupadaLectureWatched") ?: false,
-                                    chanted16Rounds = doc.getBoolean("chanted16Rounds") ?: false,
-                                    strongMayaAttack = doc.getBoolean("strongMayaAttack") ?: false,
-                                    wakeUpTime = doc.getString("wakeUpTime"),
-                                    bedTimePreviousNight = doc.getString("bedTimePreviousNight"),
-                                    notes = doc.getString("notes") ?: "",
-                                    updatedAtMillis = doc.getLong("updatedAtMillis") ?: 0L
-                                )
+                                parseDailySummaryDoc(doc)
                             } catch (e: Exception) {
                                 null
                             }
                         }
                         if (list.isNotEmpty()) {
-                            val localByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
-                            val nightSleepByDate = findPreferredNightSleepByDate(activityDao.getAllSessionsOnce())
-                            val safeList = list.mapNotNull { remote ->
-                                val local = localByDate[remote.dateKey]
-                                val merged = mergeDailySummary(local, remote, nightSleepByDate[remote.dateKey])
-                                if (local == null || merged != local) merged else null
-                            }
-                            if (safeList.isNotEmpty()) {
-                                activityDao.upsertDailySummaries(safeList)
+                            dailySummarySyncMutex.withLock {
+                                val localByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
+                                val nightSleepByDate = findPreferredNightSleepByDate(activityDao.getAllSessionsOnce())
+                                val safeList = list.mapNotNull { remote ->
+                                    val local = localByDate[remote.dateKey]
+                                    val merged = mergeDailySummary(local, remote, nightSleepByDate[remote.dateKey])
+                                    if (local == null || merged != local) merged else null
+                                }
+                                if (safeList.isNotEmpty()) {
+                                    activityDao.upsertDailySummaries(safeList)
+                                }
                             }
                         }
                         _syncStatus.value = SyncStatus.SYNCED
@@ -1041,48 +1245,106 @@ class FirestoreSyncRepository(
     }
 
     private suspend fun reconcileNightSleepSummaries(targetDateKeys: List<String>? = null) {
-        val timeFormatter = SimpleDateFormat("hh:mm a", Locale.getDefault())
-        val allSessions = activityDao.getAllSessionsOnce()
-        val nightSleepByDate = findPreferredNightSleepByDate(allSessions)
-        val datesToCheck = targetDateKeys ?: nightSleepByDate.keys.toList()
-        if (datesToCheck.isEmpty()) return
+        val repaired = dailySummarySyncMutex.withLock {
+            val timeFormatter = SimpleDateFormat("hh:mm a", Locale.getDefault())
+            val allSessions = activityDao.getAllSessionsOnce()
+            val nightSleepByDate = findPreferredNightSleepByDate(allSessions)
+            val datesToCheck = targetDateKeys ?: nightSleepByDate.keys.toList()
+            if (datesToCheck.isEmpty()) return@withLock emptyList()
 
-        val summariesByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
-        val repaired = mutableListOf<DailySummary>()
+            val summariesByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
+            val result = mutableListOf<DailySummary>()
 
-        for (dateKey in datesToCheck) {
-            val nightSession = nightSleepByDate[dateKey] ?: continue
-            val existing = summariesByDate[dateKey]
-            val expectedBed = timeFormatter.format(Date(nightSession.startTimeMillis))
-            val expectedWake = nightSession.endTimeMillis?.let { timeFormatter.format(Date(it)) }
+            for (dateKey in datesToCheck) {
+                val nightSession = nightSleepByDate[dateKey] ?: continue
+                val existing = summariesByDate[dateKey]
+                val expectedBed = timeFormatter.format(Date(nightSession.startTimeMillis))
+                val expectedWake = nightSession.endTimeMillis?.let { timeFormatter.format(Date(it)) }
 
-            val needsBedRepair = existing?.bedTimePreviousNight.isNullOrBlank()
-            val needsWakeRepair = existing?.wakeUpTime.isNullOrBlank() && expectedWake != null
+                val needsBedRepair = existing?.bedTimePreviousNight.isNullOrBlank()
+                val needsWakeRepair = existing?.wakeUpTime.isNullOrBlank() && expectedWake != null
 
-            if (existing == null || needsBedRepair || needsWakeRepair) {
-                val updated = (existing ?: DailySummary(dateKey = dateKey)).copy(
-                    bedTimePreviousNight = existing?.bedTimePreviousNight?.takeIf { it.isNotBlank() } ?: expectedBed,
-                    wakeUpTime = existing?.wakeUpTime?.takeIf { it.isNotBlank() } ?: expectedWake,
-                    updatedAtMillis = maxOf(existing?.updatedAtMillis ?: 0L, nightSession.endTimeMillis ?: nightSession.startTimeMillis)
-                )
-                repaired.add(updated)
+                if (existing == null || needsBedRepair || needsWakeRepair) {
+                    val repairTs = maxOf(existing?.sleepTimesUpdatedAtMillis ?: 0L, nightSession.endTimeMillis ?: nightSession.startTimeMillis)
+                    val updated = (existing ?: DailySummary(dateKey = dateKey)).copy(
+                        bedTimePreviousNight = existing?.bedTimePreviousNight?.takeIf { it.isNotBlank() } ?: expectedBed,
+                        wakeUpTime = existing?.wakeUpTime?.takeIf { it.isNotBlank() } ?: expectedWake,
+                        updatedAtMillis = maxOf(existing?.updatedAtMillis ?: 0L, repairTs),
+                        sleepTimesUpdatedAtMillis = repairTs
+                    )
+                    result.add(updated)
+                }
             }
-        }
 
-        if (repaired.isNotEmpty()) {
-            activityDao.upsertDailySummaries(repaired)
-            repaired.forEach { syncSummaryToCloud(it, syncNullSleepTimes = false) }
+            if (result.isNotEmpty()) {
+                activityDao.upsertDailySummaries(result)
+            }
+            result
+        }
+        repaired.forEach {
+            syncSummaryToCloud(it, syncNullSleepTimes = false, fields = setOf(SummaryField.SLEEP_TIMES))
+        }
+    }
+
+    suspend fun refreshSummariesFromCloud(userId: String) = withContext(Dispatchers.IO) {
+        try {
+            val fs = firestore ?: return@withContext
+            val snap = fs.collection("users").document(userId)
+                .collection("daily_summaries")
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                try {
+                    parseDailySummaryDoc(doc)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (list.isNotEmpty()) {
+                dailySummarySyncMutex.withLock {
+                    val localByDate = activityDao.getAllDailySummariesOnce().associateBy { it.dateKey }
+                    val nightSleepByDate = findPreferredNightSleepByDate(activityDao.getAllSessionsOnce())
+                    val safeList = list.mapNotNull { remote ->
+                        val local = localByDate[remote.dateKey]
+                        val merged = mergeDailySummary(local, remote, nightSleepByDate[remote.dateKey])
+                        if (local == null || merged != local) merged else null
+                    }
+                    if (safeList.isNotEmpty()) {
+                        activityDao.upsertDailySummaries(safeList)
+                    }
+                }
+            }
+            _syncStatus.value = SyncStatus.SYNCED
+            _lastSyncTimeMillis.value = System.currentTimeMillis()
+        } catch (e: Exception) {
+            Log.w(tag, "Resume summaries pull error", e)
         }
     }
 
     // Direct write helpers to immediately mirror local changes to Firestore
-    fun syncSummaryToCloud(summary: DailySummary, syncNullSleepTimes: Boolean = false) {
+    fun syncSummaryToCloud(
+        summary: DailySummary,
+        syncNullSleepTimes: Boolean = false,
+        fields: Set<SummaryField>? = null
+    ) {
         val uid = resolveUid() ?: return
-        val data = buildDailySummaryPayload(summary, includeNullSleepTimes = syncNullSleepTimes)
+        val data = buildDailySummaryPayload(
+            summary = summary,
+            includeNullSleepTimes = syncNullSleepTimes,
+            fields = fields
+        )
         firestore?.collection("users")?.document(uid)
             ?.collection("daily_summaries")
             ?.document(summary.dateKey)
             ?.set(data, SetOptions.merge())
+            ?.addOnSuccessListener {
+                _syncStatus.value = SyncStatus.SYNCED
+                _lastSyncTimeMillis.value = System.currentTimeMillis()
+            }
+            ?.addOnFailureListener { e ->
+                Log.w(tag, "Failed to sync DailySummary ${summary.dateKey}", e)
+                _syncStatus.value = SyncStatus.ERROR
+            }
     }
 
     fun syncSessionToCloud(session: ActivitySession) {

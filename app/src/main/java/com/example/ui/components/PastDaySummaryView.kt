@@ -105,10 +105,13 @@ fun PastDaySummaryView(
     onOpenRetroactiveNap: (() -> Unit)? = null,
     books: List<BookEntity> = emptyList(),
     onTagSessionBook: (sessionId: Long, book: BookEntity?) -> Unit = { _, _ -> },
-    onAddNewBookAndTag: (sessionId: Long, title: String) -> Unit = { _, _ -> }
+    onAddNewBookAndTag: (sessionId: Long, title: String) -> Unit = { _, _ -> },
+    onUpdateReadingSessionTimes: ((sessionId: Long, startMs: Long, endMs: Long?) -> Unit)? = null,
+    onDeleteSession: ((Long) -> Unit)? = null
 ) {
     val haptics = rememberSadhanaHaptics()
     var sessionToTag by remember { mutableStateOf<ActivitySession?>(null) }
+    var editingReadingSession by remember { mutableStateOf<ActivitySession?>(null) }
     val sleepSessions = sessions.filter { it.activityType == "SLEEP" }
     val readingSessions = sessions.filter { it.activityType == "READING" }
 
@@ -677,12 +680,32 @@ fun PastDaySummaryView(
                                             }
                                         }
                                     }
-                                    Text(
-                                        text = TimerHelpers.formatMinutes(s.durationMinutes),
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (s.activityType == "SLEEP") Color(0xFF3F51B5) else MaterialTheme.colorScheme.primary
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = TimerHelpers.formatMinutes(s.durationMinutes),
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (s.activityType == "SLEEP") Color(0xFF3F51B5) else MaterialTheme.colorScheme.primary
+                                        )
+                                        if (s.activityType == "READING" && onUpdateReadingSessionTimes != null) {
+                                            IconButton(
+                                                onClick = {
+                                                    haptics.buttonClick()
+                                                    editingReadingSession = s
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("past_day_edit_reading_session_${s.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = "Edit reading session",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -705,6 +728,21 @@ fun PastDaySummaryView(
                 sessionToTag = null
             },
             onDismiss = { sessionToTag = null }
+        )
+    }
+
+    editingReadingSession?.let { targetSession ->
+        EditReadingSessionDialog(
+            session = targetSession,
+            onDismiss = { editingReadingSession = null },
+            onSave = { startMs, endMs ->
+                onUpdateReadingSessionTimes?.invoke(targetSession.id, startMs, endMs)
+                editingReadingSession = null
+            },
+            onDelete = {
+                onDeleteSession?.invoke(targetSession.id)
+                editingReadingSession = null
+            }
         )
     }
 

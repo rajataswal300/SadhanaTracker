@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.awareness.LecturePlaylistItem
+import com.example.ui.theme.chantingAccentColor
+import com.example.ui.theme.lectureAccentColor
 import com.example.ui.theme.sectionCardBorder
 import com.example.ui.theme.sectionCardColors
 import com.example.ui.theme.sectionCardElevation
@@ -69,16 +71,8 @@ fun Chanted16RoundsSection(
     onOpenReorder: (() -> Unit)? = null
 ) {
     val haptics = rememberSadhanaHaptics()
-    val japaSaffron = Color(0xFFEF6C00)
-    val doneGreen = Color(0xFF2E7D32)
-
-    val hasPlaylist = playlists.isNotEmpty() || (!playlistId.isNullOrBlank() && !playlistUrl.isNullOrBlank())
-    val activeSource = PlaylistSourceHelper.detectSource(playlistUrl, playlistId)
-    val defaultSeriesSubtitle = if (activeSource == PlaylistSource.GOOGLE_DRIVE) {
-        "Google Drive Video Series"
-    } else {
-        "YouTube Playlist Series"
-    }
+    val japaSaffron = chantingAccentColor()
+    val doneGreen = lectureAccentColor()
 
     Card(
         modifier = Modifier
@@ -121,24 +115,11 @@ fun Chanted16RoundsSection(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Chanting completed at morning",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (hasPlaylist) {
-                                playlistTitle?.takeIf { it.isNotBlank() } ?: defaultSeriesSubtitle
-                            } else {
-                                if (isCurrentDay) "Completed today? (Resets OFF daily)" else "Logged for this date (tap switch to edit)"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Chanting completed at morning",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Row(
@@ -160,7 +141,7 @@ fun Chanted16RoundsSection(
                         modifier = Modifier.testTag("chanted_switch_toggle"),
                         enabled = true,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
+                            checkedThumbColor = Color(0xFFF7F1E8),
                             checkedTrackColor = doneGreen,
                             uncheckedThumbColor = MaterialTheme.colorScheme.outline,
                             uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant

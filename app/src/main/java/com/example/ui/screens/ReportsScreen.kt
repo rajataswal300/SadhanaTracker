@@ -25,10 +25,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -50,16 +47,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.components.CustomDurationDialog
-import com.example.ui.components.GoogleSheetsIntegrationCard
-import com.example.ui.components.ShareReportDialog
 import com.example.ui.components.TimerHelpers
+import com.example.ui.theme.chantingAccentColor
+import com.example.ui.theme.dailyTodoAccentColor
+import com.example.ui.theme.lectureAccentColor
+import com.example.ui.theme.mayaAlertAccentColor
 import com.example.ui.theme.sectionCardBorder
 import com.example.ui.theme.sectionCardColors
 import com.example.ui.theme.sectionCardElevation
+import com.example.ui.theme.sleepAccentColor
 import com.example.ui.viewmodel.DailyTrackerViewModel
 import com.example.ui.viewmodel.PeriodFilter
 
@@ -67,7 +66,6 @@ import com.example.ui.viewmodel.PeriodFilter
 fun ReportsScreen(
     viewModel: DailyTrackerViewModel
 ) {
-    var showShareDialog by remember { mutableStateOf(false) }
     var showCustomDurationDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     val chipScrollState = rememberScrollState()
@@ -75,11 +73,6 @@ fun ReportsScreen(
     val selectedPeriod by viewModel.selectedPeriod.collectAsStateWithLifecycle()
     val customDateRange by viewModel.customDateRange.collectAsStateWithLifecycle()
     val consolidatedReport by viewModel.consolidatedReport.collectAsStateWithLifecycle()
-    val allSummaries by viewModel.allSummaries.collectAsStateWithLifecycle()
-    val allSessions by viewModel.allSessions.collectAsStateWithLifecycle()
-    val allChecklistItems by viewModel.allChecklistItems.collectAsStateWithLifecycle()
-    val allCompletions by viewModel.allChecklistCompletions.collectAsStateWithLifecycle()
-    val allBooks by viewModel.allBooks.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -135,74 +128,48 @@ fun ReportsScreen(
                         modifier = Modifier.testTag("filter_chip_${period.name.lowercase()}"),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = Color.White,
-                            selectedLeadingIconColor = Color.White
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
                         )
                     )
                 }
             }
 
             // Header Summary Banner
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
+            // Summary Breakdown Header & Date Range Subtitle
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Consolidated Report",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = consolidatedReport.rangeSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                        )
-                    }
-
-                    Button(
-                        onClick = { showShareDialog = true },
-                        modifier = Modifier.testTag("share_consolidated_report_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Share", fontSize = 13.sp)
-                    }
-                }
+                Text(
+                    text = "Period Averages & Consistency",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = consolidatedReport.rangeSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    modifier = Modifier.testTag("analytics_range_subtitle")
+                )
             }
 
-            // Summary Breakdown Cards
-            Text(
-                text = "Period Averages & Consistency",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-
+            val sleepAccent = sleepAccentColor()
+            val lectureAccent = lectureAccentColor()
+            val chantingAccent = chantingAccentColor()
+            val todoAccent = dailyTodoAccentColor()
+            val mayaAccent = mayaAlertAccentColor()
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 MetricSummaryCard(
                     title = "Average Sleep Duration",
                     mainValue = TimerHelpers.formatMinutes(consolidatedReport.averageSleepMinutes.toLong()) + " / day",
-                    subValue = "Total Logged: ${TimerHelpers.formatMinutes(consolidatedReport.totalSleepMinutes)} • ${consolidatedReport.sleepTrend.badgeLabel}",
+                    subValue = "${consolidatedReport.loggedSleepDays} of ${consolidatedReport.totalDays} days logged • Total: ${TimerHelpers.formatMinutes(consolidatedReport.totalSleepMinutes)} • ${consolidatedReport.sleepTrend.badgeLabel}",
                     icon = Icons.Default.Bedtime,
-                    accentColor = Color(0xFF3F51B5)
+                    accentColor = sleepAccent,
+                    testTag = "reports_sleep_summary_card"
                 )
 
                 MetricSummaryCard(
@@ -218,12 +185,12 @@ fun ReportsScreen(
                     title = "Prabhupada Lecture Consistency",
                     subtitle = "${consolidatedReport.lectureWatchedDays} of ${consolidatedReport.totalDays} days completed",
                     percentage = consolidatedReport.consistencyPercentage,
-                    accentColor = Color(0xFF2E7D32),
+                    accentColor = lectureAccent,
                     iconContent = {
                         Icon(
                             Icons.Default.Headphones,
                             contentDescription = null,
-                            tint = Color(0xFF2E7D32),
+                            tint = lectureAccent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -234,12 +201,12 @@ fun ReportsScreen(
                     title = "Chanting completed at morning",
                     subtitle = "${consolidatedReport.chanted16RoundsDays} of ${consolidatedReport.totalDays} days completed",
                     percentage = consolidatedReport.chantedConsistencyPercentage,
-                    accentColor = Color(0xFFEF6C00),
+                    accentColor = chantingAccent,
                     iconContent = {
                         Icon(
                             painter = painterResource(id = R.drawable.ic_japamala),
                             contentDescription = null,
-                            tint = Color(0xFFEF6C00),
+                            tint = chantingAccent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -250,12 +217,12 @@ fun ReportsScreen(
                     title = "Daily Todo Consistency",
                     subtitle = "Average daily todo completion across ${consolidatedReport.totalDays} days",
                     percentage = consolidatedReport.averageChecklistPercent,
-                    accentColor = Color(0xFF00796B),
+                    accentColor = todoAccent,
                     iconContent = {
                         Icon(
                             Icons.Default.FactCheck,
                             contentDescription = null,
-                            tint = Color(0xFF00796B),
+                            tint = todoAccent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -273,18 +240,9 @@ fun ReportsScreen(
                     mainValue = "${consolidatedReport.mayaAttackDays} of ${consolidatedReport.totalDays} days",
                     subValue = mayaSub,
                     icon = Icons.Default.WarningAmber,
-                    accentColor = if (consolidatedReport.mayaAttackDays > 0) Color(0xFFD32F2F) else Color(0xFF2E7D32)
+                    accentColor = if (consolidatedReport.mayaAttackDays > 0) mayaAccent else lectureAccent
                 )
             }
-
-            // Google Sheets Sync & External Export
-            GoogleSheetsIntegrationCard(
-                allSummaries = allSummaries,
-                allSessions = allSessions,
-                allChecklistItems = allChecklistItems,
-                allCompletions = allCompletions,
-                allBooks = allBooks
-            )
         }
     }
 
@@ -300,15 +258,6 @@ fun ReportsScreen(
                 showCustomDurationDialog = false
             },
             onDismiss = { showCustomDurationDialog = false }
-        )
-    }
-
-    if (showShareDialog) {
-        val shareText = viewModel.generateConsolidatedReportText(selectedPeriod)
-        ShareReportDialog(
-            title = "Share ${consolidatedReport.rangeSubtitle} Report",
-            reportText = shareText,
-            onDismiss = { showShareDialog = false }
         )
     }
 }
@@ -389,10 +338,13 @@ private fun MetricSummaryCard(
     mainValue: String,
     subValue: String,
     icon: ImageVector,
-    accentColor: Color
+    accentColor: Color,
+    testTag: String? = null
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (testTag != null) it.testTag(testTag) else it },
         shape = RoundedCornerShape(18.dp),
         border = sectionCardBorder(),
         colors = sectionCardColors(),

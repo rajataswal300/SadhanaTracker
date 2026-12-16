@@ -115,6 +115,9 @@ fun AwarenessSettingsSheet(
     var anyChannelDisabled by remember {
         mutableStateOf(NotificationHelper.isAnyReminderChannelDisabled(context))
     }
+    var canUseFullScreenIntent by remember {
+        mutableStateOf(NotificationHelper.canUseFullScreenIntent(context))
+    }
     var pendingTest by remember { mutableStateOf<PendingNotificationTest?>(null) }
 
     fun refreshNotificationStatus() {
@@ -122,6 +125,7 @@ fun AwarenessSettingsSheet(
         hasPhoneStatePermission = CallAwarenessManager.hasPhoneStatePermission(context)
         areSystemNotificationsEnabled = NotificationHelper.areSystemNotificationsEnabled(context)
         anyChannelDisabled = NotificationHelper.isAnyReminderChannelDisabled(context)
+        canUseFullScreenIntent = NotificationHelper.canUseFullScreenIntent(context)
     }
 
     fun sendTestNotification(testType: PendingNotificationTest): NotificationPostResult {
@@ -431,6 +435,41 @@ fun AwarenessSettingsSheet(
                             ) {
                                 Text("Open Settings", fontSize = 12.sp)
                             }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !canUseFullScreenIntent) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("full_screen_intent_permission_banner")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "Lock-Screen Nap Alarm Permission",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Allow full-screen alarms so timed nap alerts appear automatically over your lock screen and respond to volume keys when screen is off.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { NotificationHelper.openFullScreenIntentSettings(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("grant_full_screen_alarm_button")
+                        ) {
+                            Text("Allow Full-Screen Alarms", fontSize = 12.sp)
                         }
                     }
                 }

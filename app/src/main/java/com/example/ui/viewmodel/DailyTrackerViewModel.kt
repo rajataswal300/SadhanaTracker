@@ -9,16 +9,26 @@ import com.example.data.auth.AuthManager
 import com.example.data.awareness.AwarenessPreferences
 import com.example.data.awareness.InterruptedSession
 import com.example.data.awareness.LecturePlaylistItem
+import com.example.data.awareness.NapAlarmController
+import com.example.data.awareness.NapAlarmState
 import com.example.data.awareness.NotificationHelper
+import com.example.data.awareness.SmartAwarenessScheduler
 import com.example.data.firestore.SyncStatus
 import com.example.data.model.ActivitySession
+import com.example.data.model.AppThemeMode
 import com.example.data.model.BookEntity
 import com.example.data.model.BookStatus
 import com.example.data.model.ChecklistEntry
 import com.example.data.model.ChecklistItem
+import com.example.data.model.ConsolidatedShareField
 import com.example.data.model.DailyChecklistCompletion
+import com.example.data.model.DailyShareField
 import com.example.data.model.DailySummary
+import com.example.data.model.HomeClockSettings
+import com.example.data.model.QuickPulsePosition
 import com.example.data.model.SectionType
+import com.example.data.model.SubScreenAlignment
+import com.example.data.model.SubScreenKey
 import com.example.data.prefs.LayoutPreferences
 import com.example.data.repository.TrackerRepository
 import com.example.ui.components.TimerHelpers
@@ -52,6 +62,18 @@ enum class PeriodFilter(val label: String, val shortLabel: String) {
     THIS_MONTH("1 Month", "1M"),
     ALL_TIME("All-Time", "All"),
     CUSTOM("Custom", "Custom")
+}
+
+sealed class QuickPulsePriorityAction {
+    data object OpenChanting : QuickPulsePriorityAction()
+    data object OpenReading : QuickPulsePriorityAction()
+    data object OpenLecture : QuickPulsePriorityAction()
+    data class ChooseReadingOrLecture(
+        val todayReadingMinutes: Long,
+        val targetReadingMinutes: Long
+    ) : QuickPulsePriorityAction()
+    data object OpenDailyTodo : QuickPulsePriorityAction()
+    data object AllCompleted : QuickPulsePriorityAction()
 }
 
 data class DayReportItem(
@@ -101,6 +123,7 @@ data class ConsolidatedReport(
     val chanted16RoundsDays: Int = 0,
     val mayaAttackDays: Int = 0,
     val totalDays: Int,
+    val loggedSleepDays: Int = 0,
     val consistencyPercentage: Int,
     val chantedConsistencyPercentage: Int = 0,
     val dailyItems: List<DayReportItem>,
@@ -117,6 +140,9 @@ data class ConsolidatedReport(
     val chantingTrend: TrendSummary = TrendSummary.steady(),
     val currentChantingStreakDays: Int = 0,
     val longestChantingStreakDays: Int = 0,
+    val lectureTrend: TrendSummary = TrendSummary.steady(),
+    val currentLectureStreakDays: Int = 0,
+    val longestLectureStreakDays: Int = 0,
     val mayaInsights: MayaAttackInsights = MayaAttackInsights()
 )
 
@@ -124,7 +150,8 @@ class DailyTrackerViewModel(
     private val repository: TrackerRepository,
     private val layoutPreferences: LayoutPreferences? = null,
     private val authManager: AuthManager? = null,
-    private val awarenessPreferences: AwarenessPreferences? = null
+    private val awarenessPreferences: AwarenessPreferences? = null,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     val currentUser: StateFlow<FirebaseUser?> = authManager?.currentUser
@@ -176,8 +203,14 @@ class DailyTrackerViewModel(
     )
     val interruptedReadingSession: StateFlow<InterruptedSession?> = _interruptedReadingSession.asStateFlow()
 
+    private val _napAlarmState = MutableStateFlow(
+        awarenessPreferences?.getNapAlarmState() ?: NapAlarmState()
+    )
+    val napAlarmState: StateFlow<NapAlarmState> = _napAlarmState.asStateFlow()
+
     private val awarenessPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         refreshCallInterruptionState()
+        refreshNapAlarmState()
     }
 
     fun refreshCallInterruptionState() {
@@ -185,10 +218,197 @@ class DailyTrackerViewModel(
             awarenessPreferences?.getInterruptedSession()?.takeIf { it.activityType == "READING" }
     }
 
+    fun refreshNapAlarmState() {
+        _napAlarmState.value = awarenessPreferences?.getNapAlarmState() ?: NapAlarmState()
+    }
+
     private val _sectionOrder = MutableStateFlow(
         layoutPreferences?.getSectionOrder() ?: SectionType.DEFAULT_ORDER
     )
     val sectionOrder: StateFlow<List<SectionType>> = _sectionOrder.asStateFlow()
+
+    private val _dailyShareFields = MutableStateFlow(
+        layoutPreferences?.getDailyShareFields() ?: DailyShareField.entries.toSet()
+    )
+    val dailyShareFields: StateFlow<Set<DailyShareField>> = _dailyShareFields.asStateFlow()
+
+    private val _consolidatedShareFields = MutableStateFlow(
+        layoutPreferences?.getConsolidatedShareFields() ?: ConsolidatedShareField.entries.toSet()
+    )
+    val consolidatedShareFields: StateFlow<Set<ConsolidatedShareField>> = _consolidatedShareFields.asStateFlow()
+
+    fun toggleDailyShareField(field: DailyShareField) {
+        val current = _dailyShareFields.value
+        val updated = if (field in current) current - field else current + field
+        _dailyShareFields.value = updated
+        layoutPreferences?.saveDailyShareFields(updated)
+    }
+
+    fun toggleConsolidatedShareField(field: ConsolidatedShareField) {
+        val current = _consolidatedShareFields.value
+        val updated = if (field in current) current - field else current + field
+        _consolidatedShareFields.value = updated
+        layoutPreferences?.saveConsolidatedShareFields(updated)
+    }
+
+    private val _dailyShareHeader = MutableStateFlow(
+        layoutPreferences?.getDailyShareHeader().orEmpty()
+    )
+    val dailyShareHeader: StateFlow<String> = _dailyShareHeader.asStateFlow()
+
+    private val _dailyShareFooter = MutableStateFlow(
+        layoutPreferences?.getDailyShareFooter().orEmpty()
+    )
+    val dailyShareFooter: StateFlow<String> = _dailyShareFooter.asStateFlow()
+
+    private val _dailyIncludeAppFooter = MutableStateFlow(
+        layoutPreferences?.isDailyAppFooterIncluded() ?: true
+    )
+    val dailyIncludeAppFooter: StateFlow<Boolean> = _dailyIncludeAppFooter.asStateFlow()
+
+    private val _consolidatedShareHeader = MutableStateFlow(
+        layoutPreferences?.getConsolidatedShareHeader().orEmpty()
+    )
+    val consolidatedShareHeader: StateFlow<String> = _consolidatedShareHeader.asStateFlow()
+
+    private val _consolidatedShareFooter = MutableStateFlow(
+        layoutPreferences?.getConsolidatedShareFooter().orEmpty()
+    )
+    val consolidatedShareFooter: StateFlow<String> = _consolidatedShareFooter.asStateFlow()
+
+    private val _consolidatedIncludeAppFooter = MutableStateFlow(
+        layoutPreferences?.isConsolidatedAppFooterIncluded() ?: true
+    )
+    val consolidatedIncludeAppFooter: StateFlow<Boolean> = _consolidatedIncludeAppFooter.asStateFlow()
+
+    fun updateDailyShareHeader(header: String) {
+        _dailyShareHeader.value = header
+        layoutPreferences?.saveDailyShareHeader(header)
+    }
+
+    fun updateDailyShareFooter(footer: String) {
+        _dailyShareFooter.value = footer
+        layoutPreferences?.saveDailyShareFooter(footer)
+    }
+
+    fun setDailyIncludeAppFooter(included: Boolean) {
+        _dailyIncludeAppFooter.value = included
+        layoutPreferences?.saveDailyAppFooterIncluded(included)
+    }
+
+    fun updateConsolidatedShareHeader(header: String) {
+        _consolidatedShareHeader.value = header
+        layoutPreferences?.saveConsolidatedShareHeader(header)
+    }
+
+    fun updateConsolidatedShareFooter(footer: String) {
+        _consolidatedShareFooter.value = footer
+        layoutPreferences?.saveConsolidatedShareFooter(footer)
+    }
+
+    fun setConsolidatedIncludeAppFooter(included: Boolean) {
+        _consolidatedIncludeAppFooter.value = included
+        layoutPreferences?.saveConsolidatedAppFooterIncluded(included)
+    }
+
+    private val _quickPulsePosition = MutableStateFlow(
+        layoutPreferences?.getQuickPulsePosition() ?: QuickPulsePosition.DEFAULT
+    )
+    val quickPulsePosition: StateFlow<QuickPulsePosition> = _quickPulsePosition.asStateFlow()
+
+    fun cycleQuickPulsePosition() {
+        val next = _quickPulsePosition.value.next()
+        _quickPulsePosition.value = next
+        layoutPreferences?.saveQuickPulsePosition(next)
+    }
+
+    private val _subScreenAlignments = MutableStateFlow(
+        SubScreenKey.entries.associateWith { screen ->
+            layoutPreferences?.getSubScreenAlignment(screen) ?: SubScreenAlignment.DEFAULT
+        }
+    )
+    val subScreenAlignments: StateFlow<Map<SubScreenKey, SubScreenAlignment>> = _subScreenAlignments.asStateFlow()
+
+    fun cycleSubScreenAlignment(screen: SubScreenKey) {
+        val current = _subScreenAlignments.value[screen] ?: SubScreenAlignment.DEFAULT
+        val next = current.next()
+        _subScreenAlignments.value = _subScreenAlignments.value + (screen to next)
+        layoutPreferences?.saveSubScreenAlignment(screen, next)
+    }
+
+    private val _themeMode = MutableStateFlow(
+        layoutPreferences?.getAppThemeMode() ?: AppThemeMode.DEFAULT
+    )
+    val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
+    fun setThemeMode(mode: AppThemeMode) {
+        _themeMode.value = mode
+        layoutPreferences?.saveAppThemeMode(mode)
+    }
+
+    private val _homeClockSettings = MutableStateFlow(
+        layoutPreferences?.getHomeClockSettings() ?: HomeClockSettings()
+    )
+    val homeClockSettings: StateFlow<HomeClockSettings> = _homeClockSettings.asStateFlow()
+
+    fun setHomeClockEnabled(enabled: Boolean) {
+        val updated = _homeClockSettings.value.copy(isEnabled = enabled)
+        _homeClockSettings.value = updated
+        layoutPreferences?.saveHomeClockSettings(updated)
+    }
+
+    fun setHomeClockShowSeconds(showSeconds: Boolean) {
+        val updated = _homeClockSettings.value.copy(showSeconds = showSeconds)
+        _homeClockSettings.value = updated
+        layoutPreferences?.saveHomeClockSettings(updated)
+    }
+
+    fun setHomeClockCustomColor(colorArgb: Int?) {
+        val updated = _homeClockSettings.value.copy(customColorArgb = colorArgb)
+        _homeClockSettings.value = updated
+        layoutPreferences?.saveHomeClockSettings(updated)
+    }
+
+    fun setHomeClockFontScale(fontScale: Float) {
+        val clamped = HomeClockSettings.clampFontScale(fontScale)
+        val rounded = kotlin.math.round(clamped * 100f) / 100f
+        val updated = _homeClockSettings.value.copy(fontScale = rounded)
+        _homeClockSettings.value = updated
+        layoutPreferences?.saveHomeClockSettings(updated)
+    }
+
+    fun resetHomeClockSettings() {
+        val defaults = HomeClockSettings()
+        _homeClockSettings.value = defaults
+        layoutPreferences?.saveHomeClockSettings(defaults)
+    }
+
+    private val _dismissedMissedSleepDates = MutableStateFlow(
+        layoutPreferences?.getDismissedMissedSleepDates() ?: emptySet()
+    )
+    val dismissedMissedSleepDates: StateFlow<Set<String>> = _dismissedMissedSleepDates.asStateFlow()
+
+    fun dismissMissedSleepDate(dateKey: String) {
+        val clean = dateKey.trim()
+        if (clean.isEmpty()) return
+        _dismissedMissedSleepDates.value = _dismissedMissedSleepDates.value + clean
+        layoutPreferences?.dismissMissedSleepDate(clean)
+    }
+
+    fun dismissAllMissedSleepDates(dateKeys: Collection<String>) {
+        val cleaned = dateKeys.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        _dismissedMissedSleepDates.value = _dismissedMissedSleepDates.value + cleaned
+        layoutPreferences?.dismissMissedSleepDates(cleaned)
+    }
+
+    fun resolveShareDisplayName(overrideUserName: String? = null): String? {
+        if (!overrideUserName.isNullOrBlank()) return overrideUserName.trim()
+        val user = currentUser.value ?: return null
+        val display = user.displayName?.trim().takeIf { !it.isNullOrBlank() }
+        if (display != null) return display
+        return user.email?.substringBefore("@")?.trim().takeIf { !it.isNullOrBlank() }
+    }
 
     fun moveSection(fromIndex: Int, toIndex: Int) {
         val current = _sectionOrder.value.toMutableList()
@@ -836,6 +1056,9 @@ class DailyTrackerViewModel(
     private val _currentTickerTimeMillis = MutableStateFlow(System.currentTimeMillis())
     val currentTickerTimeMillis: StateFlow<Long> = _currentTickerTimeMillis.asStateFlow()
 
+    private val _homeClockTimeMillis = MutableStateFlow(System.currentTimeMillis())
+    val homeClockTimeMillis: StateFlow<Long> = _homeClockTimeMillis.asStateFlow()
+
     private val _isNightSleepWindow = MutableStateFlow(TimerHelpers.isNightSleepWindow(System.currentTimeMillis()))
     val isNightSleepWindow: StateFlow<Boolean> = _isNightSleepWindow.asStateFlow()
 
@@ -959,11 +1182,26 @@ class DailyTrackerViewModel(
                 chanted16RoundsDays = 0,
                 mayaAttackDays = 0,
                 totalDays = 0,
+                loggedSleepDays = 0,
                 consistencyPercentage = 0,
                 chantedConsistencyPercentage = 0,
                 dailyItems = emptyList()
             )
         )
+
+    val twoWeekReadingTargetMinutes: StateFlow<Long> = combine(
+        allSessions,
+        allSummaries,
+        allChecklistCompletions,
+        _selectedDateKey
+    ) { sessions, summaries, completions, _ ->
+        computeReadingTargetMinutes(
+            sessions = sessions,
+            summaries = summaries,
+            checklistCompletions = completions
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1L)
 
     init {
         awarenessPreferences?.registerPreferenceChangeListener(awarenessPrefsListener)
@@ -982,8 +1220,35 @@ class DailyTrackerViewModel(
         viewModelScope.launch {
             while (isActive) {
                 val now = System.currentTimeMillis()
+                _homeClockTimeMillis.value = now
                 if (activeSessions.value.isNotEmpty()) {
                     _currentTickerTimeMillis.value = now
+                    val activeNap = activeSessions.value.firstOrNull {
+                        it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP")
+                    }
+                    if (activeNap != null) {
+                        val currentNapState = _napAlarmState.value
+                        if (currentNapState.hasScheduledAlarm &&
+                            currentNapState.activeSessionId == activeNap.id &&
+                            now >= currentNapState.alarmTriggerAtMillis
+                        ) {
+                            appContext?.let { ctx ->
+                                NapAlarmController.triggerNapAlarm(ctx, activeNap.id)
+                            } ?: run {
+                                awarenessPreferences?.setNapAlarmRinging(activeNap.id)
+                                refreshNapAlarmState()
+                            }
+                        }
+                        val elapsedMs = (now - activeNap.startTimeMillis).coerceAtLeast(0L)
+                        if (elapsedMs >= SmartAwarenessScheduler.STALE_NAP_THRESHOLD_MS &&
+                            currentNapState.staleFlaggedSessionId != activeNap.id &&
+                            appContext != null
+                        ) {
+                            viewModelScope.launch {
+                                SmartAwarenessScheduler.checkAndTriggerStaleNapFlagIfNeeded(appContext)
+                            }
+                        }
+                    }
                 }
                 val nightNow = TimerHelpers.isNightSleepWindow(now)
                 if (_isNightSleepWindow.value != nightNow) {
@@ -1216,6 +1481,29 @@ class DailyTrackerViewModel(
         isUserExplicitlyViewingPastDate = false
     }
 
+    fun openYesterdayHistory() {
+        val today = dateFormat.format(Date())
+        lastKnownTodayDate = today
+        val cal = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        val yesterdayKey = dateFormat.format(cal.time)
+        _selectedDateKey.value = yesterdayKey
+        isUserExplicitlyViewingPastDate = true
+    }
+
+    fun selectDateKey(dateKey: String) {
+        val today = dateFormat.format(Date())
+        lastKnownTodayDate = today
+        if (dateKey >= today) {
+            _selectedDateKey.value = today
+            isUserExplicitlyViewingPastDate = false
+        } else {
+            _selectedDateKey.value = dateKey
+            isUserExplicitlyViewingPastDate = true
+        }
+    }
+
     fun checkAndRefreshDateOnResume() {
         refreshCallInterruptionState()
         val currentToday = dateFormat.format(Date())
@@ -1237,6 +1525,18 @@ class DailyTrackerViewModel(
         }
     }
 
+    fun refreshSyncOnResume() {
+        val user = currentUser.value ?: authManager?.auth?.currentUser ?: return
+        val sync = repository.firestoreSync ?: return
+        if (!sync.hasActiveSyncListeners(user.uid)) {
+            sync.startSync(user.uid, viewModelScope)
+        } else {
+            viewModelScope.launch {
+                sync.refreshSummariesFromCloud(user.uid)
+            }
+        }
+    }
+
     fun isToday(dateKey: String = _selectedDateKey.value): Boolean {
         return dateKey == dateFormat.format(Date())
     }
@@ -1250,10 +1550,122 @@ class DailyTrackerViewModel(
         }
     }
 
-    fun startSleepSession(isNightSleep: Boolean) {
+    fun startSleepSession(isNightSleep: Boolean, context: Context? = appContext) {
         viewModelScope.launch {
+            val now = System.currentTimeMillis()
             val subType = if (isNightSleep) "NIGHT_SLEEP" else "NAP"
-            repository.startSession("SLEEP", subType, _selectedDateKey.value)
+            val sessionId = repository.startSession("SLEEP", subType, _selectedDateKey.value)
+            if (!isNightSleep) {
+                awarenessPreferences?.clearNapAlarmState()
+                refreshNapAlarmState()
+                context?.let { ctx ->
+                    SmartAwarenessScheduler.cancelNapAlarm(ctx)
+                    SmartAwarenessScheduler.scheduleStaleNapCheck(ctx, sessionId, now)
+                }
+            }
+        }
+    }
+
+    fun updateNapDurationMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(
+            AwarenessPreferences.MIN_NAP_DURATION_MINUTES,
+            AwarenessPreferences.MAX_NAP_DURATION_MINUTES
+        )
+        awarenessPreferences?.napDurationMinutes = clamped
+        _napAlarmState.value = _napAlarmState.value.copy(napDurationMinutes = clamped)
+    }
+
+    fun startTimedNapSession(
+        minutes: Int = _napAlarmState.value.napDurationMinutes,
+        context: Context? = appContext
+    ) {
+        val clamped = minutes.coerceIn(
+            AwarenessPreferences.MIN_NAP_DURATION_MINUTES,
+            AwarenessPreferences.MAX_NAP_DURATION_MINUTES
+        )
+        awarenessPreferences?.napDurationMinutes = clamped
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val sessionId = repository.startSession("SLEEP", "NAP", _selectedDateKey.value)
+            val triggerAt = now + clamped * 60_000L
+            awarenessPreferences?.setTimedNapScheduled(sessionId, triggerAt)
+            refreshNapAlarmState()
+            context?.let { ctx ->
+                SmartAwarenessScheduler.scheduleNapAlarm(ctx, sessionId, triggerAt)
+                SmartAwarenessScheduler.scheduleStaleNapCheck(ctx, sessionId, now)
+            }
+        }
+    }
+
+    fun wakeUpFromNapAlarm(sessionId: Long? = null, context: Context? = appContext) {
+        viewModelScope.launch {
+            val targetId = sessionId?.takeIf { it > 0L }
+                ?: _napAlarmState.value.activeSessionId.takeIf { it > 0L }
+                ?: activeSessions.value.firstOrNull {
+                    it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP")
+                }?.id
+            context?.let { ctx ->
+                NapAlarmController.stopAlarmAudioService(ctx)
+                SmartAwarenessScheduler.cancelNapAlarm(ctx)
+                SmartAwarenessScheduler.cancelStaleNapCheck(ctx)
+                NotificationHelper.cancelNotification(ctx, NotificationHelper.NOTIFICATION_ID_STALE_NAP)
+            }
+            awarenessPreferences?.clearNapAlarmState()
+            refreshNapAlarmState()
+            if (targetId != null && targetId > 0L) {
+                repository.stopSession(targetId)
+            }
+            val todayStr = dateFormat.format(Date())
+            if (_selectedDateKey.value < todayStr) {
+                _selectedDateKey.value = todayStr
+                isUserExplicitlyViewingPastDate = false
+            }
+        }
+    }
+
+    fun snoozeNapAlarm(
+        snoozeMinutes: Int = AwarenessPreferences.DEFAULT_NAP_SNOOZE_MINUTES,
+        context: Context? = appContext
+    ) {
+        val activeId = _napAlarmState.value.activeSessionId.takeIf { it > 0L }
+            ?: activeSessions.value.firstOrNull {
+                it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP")
+            }?.id
+            ?: return
+        if (context != null) {
+            NapAlarmController.snoozeNapAlarm(context, activeId, snoozeMinutes)
+            refreshNapAlarmState()
+        } else {
+            val next = System.currentTimeMillis() + snoozeMinutes.coerceAtLeast(1) * 60_000L
+            awarenessPreferences?.setNapAlarmSnoozed(activeId, next)
+            _napAlarmState.value = _napAlarmState.value.copy(
+                activeSessionId = activeId,
+                alarmTriggerAtMillis = next,
+                isRinging = false,
+                isSnoozed = true,
+                isAlarmStoppedKeepSleeping = false
+            )
+        }
+    }
+
+    fun stopNapAlarmKeepSleeping(context: Context? = appContext) {
+        val activeId = _napAlarmState.value.activeSessionId.takeIf { it > 0L }
+            ?: activeSessions.value.firstOrNull {
+                it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP")
+            }?.id
+            ?: return
+        if (context != null) {
+            NapAlarmController.stopAlarmKeepSleeping(context, activeId)
+            refreshNapAlarmState()
+        } else {
+            awarenessPreferences?.setNapAlarmStoppedKeepSleeping(activeId)
+            _napAlarmState.value = _napAlarmState.value.copy(
+                activeSessionId = activeId,
+                alarmTriggerAtMillis = 0L,
+                isRinging = false,
+                isSnoozed = false,
+                isAlarmStoppedKeepSleeping = true
+            )
         }
     }
 
@@ -1265,6 +1677,10 @@ class DailyTrackerViewModel(
         startMillis: Long,
         endMillis: Long
     ) {
+        if (dateKey in _dismissedMissedSleepDates.value) {
+            _dismissedMissedSleepDates.value = _dismissedMissedSleepDates.value - dateKey
+            layoutPreferences?.clearDismissedMissedSleepDate(dateKey)
+        }
         viewModelScope.launch {
             repository.recordRetroactiveSleep(
                 dateKey = dateKey,
@@ -1452,6 +1868,13 @@ class DailyTrackerViewModel(
 
     fun stopSession(sessionId: Long) {
         viewModelScope.launch {
+            if (_napAlarmState.value.activeSessionId == sessionId ||
+                activeSessions.value.any { it.id == sessionId && it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP") }
+            ) {
+                appContext?.let { NapAlarmController.onNapSessionEnded(it, sessionId) }
+                awarenessPreferences?.clearNapAlarmState()
+                refreshNapAlarmState()
+            }
             repository.stopSession(sessionId)
             val todayStr = dateFormat.format(Date())
             if (_selectedDateKey.value < todayStr) {
@@ -1487,12 +1910,33 @@ class DailyTrackerViewModel(
 
     fun updateSleepSessionTimes(sessionId: Long, startTimeMillis: Long, endTimeMillis: Long?) {
         viewModelScope.launch {
+            if (endTimeMillis != null &&
+                (_napAlarmState.value.activeSessionId == sessionId ||
+                    activeSessions.value.any { it.id == sessionId && it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP") })
+            ) {
+                appContext?.let { NapAlarmController.onNapSessionEnded(it, sessionId) }
+                awarenessPreferences?.clearNapAlarmState()
+                refreshNapAlarmState()
+            }
             repository.updateSleepSessionTimes(sessionId, startTimeMillis, endTimeMillis)
+        }
+    }
+
+    fun updateReadingSessionTimes(sessionId: Long, startTimeMillis: Long, endTimeMillis: Long?) {
+        viewModelScope.launch {
+            repository.updateReadingSessionTimes(sessionId, startTimeMillis, endTimeMillis)
         }
     }
 
     fun deleteSession(sessionId: Long) {
         viewModelScope.launch {
+            if (_napAlarmState.value.activeSessionId == sessionId ||
+                activeSessions.value.any { it.id == sessionId && it.activityType == "SLEEP" && (it.subType == "NAP" || it.subType == "DAY_NAP") }
+            ) {
+                appContext?.let { NapAlarmController.onNapSessionEnded(it, sessionId) }
+                awarenessPreferences?.clearNapAlarmState()
+                refreshNapAlarmState()
+            }
             repository.deleteSession(sessionId)
         }
     }
@@ -1532,7 +1976,11 @@ class DailyTrackerViewModel(
 
     fun generateDailyReportText(
         dateKey: String = _selectedDateKey.value,
-        userName: String = "Friend"
+        userName: String? = resolveShareDisplayName(),
+        includedFields: Set<DailyShareField> = _dailyShareFields.value,
+        customHeader: String = _dailyShareHeader.value,
+        customFooter: String = _dailyShareFooter.value,
+        includeAppFooter: Boolean = _dailyIncludeAppFooter.value
     ): String {
         val sessions = currentDaySessions.value
         val summary = currentDaySummary.value
@@ -1564,25 +2012,52 @@ class DailyTrackerViewModel(
             ?: "Logged via sessions"
 
         val formattedDate = formatDisplayDate(dateKey)
+        val trimmedHeader = customHeader.trim()
+        val trimmedFooter = customFooter.trim()
 
         return buildString {
+            if (trimmedHeader.isNotEmpty()) {
+                appendLine(trimmedHeader)
+                appendLine()
+            }
             appendLine("🌅 Daily Sadhana & Activity Log")
             appendLine("📅 $formattedDate")
-            appendLine("👤 $userName")
-            appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
-            appendLine("🛌 Total Sleep: ${sleepHours}h ${sleepRemainMins}m")
-            if (summary?.wakeUpTime != null || summary?.bedTimePreviousNight != null || nightSleepSession != null) {
-                appendLine("   • Bedtime: $bed | Wake: $wake")
+            if (!userName.isNullOrBlank()) {
+                appendLine("👤 $userName")
             }
-            if (sleepSessions.size > 1) {
-                appendLine("   • Sessions: ${sleepSessions.size} (incl. naps)")
+            val hasCoreFields = includedFields.any {
+                it == DailyShareField.SLEEP ||
+                    it == DailyShareField.READING ||
+                    it == DailyShareField.CHANTING ||
+                    it == DailyShareField.LECTURES ||
+                    it == DailyShareField.MAYA_ATTACK
             }
-            appendLine("📖 Book Reading: ${readHours}h ${readRemainMins}m (${readingSessions.size} sessions)")
-            appendLine("📿 Chanting completed at morning: $chantedStatus")
-            appendLine("🎧 Prabhupada Lectures: $lectureStatus")
-            appendLine("⚔️ Strong Maya Attack: $mayaStatus")
+            if (hasCoreFields) {
+                appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
+            }
+            if (DailyShareField.SLEEP in includedFields) {
+                appendLine("🛌 Total Sleep: ${sleepHours}h ${sleepRemainMins}m")
+                if (summary?.wakeUpTime != null || summary?.bedTimePreviousNight != null || nightSleepSession != null) {
+                    appendLine("   • Bedtime: $bed | Wake: $wake")
+                }
+                if (sleepSessions.size > 1) {
+                    appendLine("   • Sessions: ${sleepSessions.size} (incl. naps)")
+                }
+            }
+            if (DailyShareField.READING in includedFields) {
+                appendLine("📖 Book Reading: ${readHours}h ${readRemainMins}m (${readingSessions.size} sessions)")
+            }
+            if (DailyShareField.CHANTING in includedFields) {
+                appendLine("📿 Chanting completed at morning: $chantedStatus")
+            }
+            if (DailyShareField.LECTURES in includedFields) {
+                appendLine("🎧 Prabhupada Lectures: $lectureStatus")
+            }
+            if (DailyShareField.MAYA_ATTACK in includedFields) {
+                appendLine("⚔️ Strong Maya Attack: $mayaStatus")
+            }
 
-            if (checklist.isNotEmpty()) {
+            if (DailyShareField.CHECKLIST in includedFields && checklist.isNotEmpty()) {
                 val completedCount = checklist.count { it.isCompleted }
                 appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
                 appendLine("📋 Daily Checklist: $completedCount/${checklist.size} completed")
@@ -1592,20 +2067,31 @@ class DailyTrackerViewModel(
                 }
             }
 
-            if (!summary?.notes.isNullOrBlank()) {
+            if (DailyShareField.NOTES in includedFields && !summary?.notes.isNullOrBlank()) {
                 appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
                 appendLine("📝 Notes & Learnings:")
                 appendLine(summary?.notes?.trim())
             }
 
-            appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
-            appendLine("✨ Logged with Daily Sadhana Tracker")
+            if (trimmedFooter.isNotEmpty() || includeAppFooter) {
+                appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
+                if (trimmedFooter.isNotEmpty()) {
+                    appendLine(trimmedFooter)
+                }
+                if (includeAppFooter) {
+                    appendLine("✨ Logged with Daily Sadhana Tracker")
+                }
+            }
         }
     }
 
     fun generateConsolidatedReportText(
         period: PeriodFilter = _selectedPeriod.value,
-        userName: String = "Friend"
+        userName: String? = resolveShareDisplayName(),
+        includedFields: Set<ConsolidatedShareField> = _consolidatedShareFields.value,
+        customHeader: String = _consolidatedShareHeader.value,
+        customFooter: String = _consolidatedShareFooter.value,
+        includeAppFooter: Boolean = _consolidatedIncludeAppFooter.value
     ): String {
         val report = consolidatedReport.value
         val avgSleepHours = (report.averageSleepMinutes / 60).toInt()
@@ -1620,26 +2106,180 @@ class DailyTrackerViewModel(
         val totalReadHours = report.totalReadingMinutes / 60
         val totalReadRemainMins = report.totalReadingMinutes % 60
 
+        val trimmedHeader = customHeader.trim()
+        val trimmedFooter = customFooter.trim()
+
         return buildString {
-            appendLine("📊 Consolidated Sadhana Report (${report.rangeSubtitle})")
-            appendLine("👤 $userName | 📅 Across ${report.totalDays} Days")
-            appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
-            appendLine("🛌 Sleep Average: ${avgSleepHours}h ${avgSleepRemainMins}m / day (${report.sleepTrend.badgeLabel})")
-            appendLine("   • Total Sleep: ${totalSleepHours}h ${totalSleepRemainMins}m")
-            appendLine("📖 Reading Average: ${avgReadHours}h ${avgReadRemainMins}m / day (${report.readingTrend.badgeLabel})")
-            appendLine("   • Total Reading: ${totalReadHours}h ${totalReadRemainMins}m")
-            appendLine("🎧 Lecture Consistency: ${report.lectureWatchedDays}/${report.totalDays} days (${report.consistencyPercentage}%)")
-            appendLine("📿 Chanting completed at morning: ${report.chanted16RoundsDays}/${report.totalDays} days (${report.chantedConsistencyPercentage}%)")
-            appendLine("✅ Daily Checklist Avg: ${report.averageChecklistPercent}% (${report.checklistTrend.badgeLabel})")
-            appendLine("⚔️ Maya Attack Days: ${report.mayaAttackDays}/${report.totalDays} days")
-            val daysSince = report.mayaInsights.daysSinceLastAttack
-            if (daysSince != null) {
-                appendLine("🛡️ Clean Streak: $daysSince days since last attack (${report.mayaInsights.lastAttackDisplay})")
-            } else if (report.mayaInsights.currentCleanStreakDays > 0) {
-                appendLine("🛡️ Clean Streak: ${report.mayaInsights.currentCleanStreakDays} days attack-free")
+            if (trimmedHeader.isNotEmpty()) {
+                appendLine(trimmedHeader)
+                appendLine()
             }
-            appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
-            appendLine("✨ Keep up the steady sadhana! Daily Sadhana Tracker")
+            appendLine("📊 Consolidated Sadhana Report (${report.rangeSubtitle})")
+            if (!userName.isNullOrBlank()) {
+                appendLine("👤 $userName | 📅 Across ${report.totalDays} Days")
+            } else {
+                appendLine("📅 Across ${report.totalDays} Days")
+            }
+            if (includedFields.isNotEmpty()) {
+                appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
+            }
+            if (ConsolidatedShareField.SLEEP in includedFields) {
+                appendLine("🛌 Sleep Average: ${avgSleepHours}h ${avgSleepRemainMins}m / day (${report.loggedSleepDays} of ${report.totalDays} days logged • ${report.sleepTrend.badgeLabel})")
+                appendLine("   • Total Sleep: ${totalSleepHours}h ${totalSleepRemainMins}m")
+            }
+            if (ConsolidatedShareField.READING in includedFields) {
+                appendLine("📖 Reading Average: ${avgReadHours}h ${avgReadRemainMins}m / day (${report.readingTrend.badgeLabel})")
+                appendLine("   • Total Reading: ${totalReadHours}h ${totalReadRemainMins}m")
+            }
+            if (ConsolidatedShareField.LECTURES in includedFields) {
+                appendLine("🎧 Lecture Consistency: ${report.lectureWatchedDays}/${report.totalDays} days (${report.consistencyPercentage}%)")
+            }
+            if (ConsolidatedShareField.CHANTING in includedFields) {
+                appendLine("📿 Chanting completed at morning: ${report.chanted16RoundsDays}/${report.totalDays} days (${report.chantedConsistencyPercentage}%)")
+            }
+            if (ConsolidatedShareField.CHECKLIST in includedFields) {
+                appendLine("✅ Daily Checklist Avg: ${report.averageChecklistPercent}% (${report.checklistTrend.badgeLabel})")
+            }
+            if (ConsolidatedShareField.MAYA_ATTACK in includedFields) {
+                appendLine("⚔️ Maya Attack Days: ${report.mayaAttackDays}/${report.totalDays} days")
+                val daysSince = report.mayaInsights.daysSinceLastAttack
+                if (daysSince != null) {
+                    appendLine("🛡️ Clean Streak: $daysSince days since last attack (${report.mayaInsights.lastAttackDisplay})")
+                } else if (report.mayaInsights.currentCleanStreakDays > 0) {
+                    appendLine("🛡️ Clean Streak: ${report.mayaInsights.currentCleanStreakDays} days attack-free")
+                }
+            }
+            if (trimmedFooter.isNotEmpty() || includeAppFooter) {
+                appendLine("━━━━━━━━━━━━━━━━━━━━━━━━━")
+                if (trimmedFooter.isNotEmpty()) {
+                    appendLine(trimmedFooter)
+                }
+                if (includeAppFooter) {
+                    appendLine("✨ Logged with Daily Sadhana Tracker")
+                }
+            }
+        }
+    }
+
+    fun resolveQuickPulsePriorityAction(
+        nowMillis: Long = System.currentTimeMillis()
+    ): QuickPulsePriorityAction {
+        val todayKey = AnalyticsHelper.formatDateKey(nowMillis)
+        val sessionsToday = if (_selectedDateKey.value == todayKey) {
+            currentDaySessions.value
+        } else {
+            allSessions.value.filter { it.dateKey == todayKey }
+        }
+        val summaryToday = if (_selectedDateKey.value == todayKey) {
+            currentDaySummary.value
+        } else {
+            allSummaries.value.firstOrNull { it.dateKey == todayKey }
+        }
+        val checklistToday = currentDayChecklistEntries.value
+        val targetReadingMinutes = computeReadingTargetMinutes(
+            sessions = allSessions.value,
+            summaries = allSummaries.value,
+            checklistCompletions = allChecklistCompletions.value,
+            nowMillis = nowMillis
+        )
+        return resolvePriorityActionFromData(
+            summaryToday = summaryToday,
+            sessionsToday = sessionsToday,
+            checklistToday = checklistToday,
+            targetReadingMinutes = targetReadingMinutes,
+            nowMillis = nowMillis
+        )
+    }
+
+    companion object {
+        fun computeReadingTargetMinutes(
+            sessions: List<ActivitySession>,
+            summaries: List<DailySummary>,
+            checklistCompletions: List<DailyChecklistCompletion>,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long {
+            val todayKey = AnalyticsHelper.formatDateKey(nowMillis)
+            val twoWeekDates = AnalyticsHelper.resolveDateRange(
+                period = PeriodFilter.TWO_WEEKS,
+                customRange = CustomDateRange(),
+                existingDateKeys = emptyList(),
+                nowMillis = nowMillis
+            ).first
+            val twoWeekDateSet = twoWeekDates.toSet()
+            val twoWeekWindowStart = twoWeekDates.firstOrNull() ?: todayKey
+
+            val allHistoricalDateKeys = (
+                sessions.map { it.dateKey } +
+                    summaries.map { it.dateKey } +
+                    checklistCompletions.map { it.dateKey }
+                ).filter { it.isNotBlank() && it < todayKey }
+            val earliestHistoryDate = allHistoricalDateKeys.minOrNull()
+            val hasTwoWeeksData = earliestHistoryDate != null && earliestHistoryDate <= twoWeekWindowStart
+
+            if (hasTwoWeeksData) {
+                val twoWeekReadingTotal = sessions
+                    .filter { it.activityType == "READING" && it.dateKey in twoWeekDateSet && !it.isRunning }
+                    .sumOf { it.durationMinutes }
+                return if (twoWeekReadingTotal > 0L) maxOf(1L, twoWeekReadingTotal / 14L) else 1L
+            }
+
+            // Fallback before 14 days of history are available: average across logged prior reading days, or 1m if brand new
+            val priorReadingSessions = sessions.filter {
+                it.activityType == "READING" && it.dateKey < todayKey && !it.isRunning && it.durationMinutes > 0L
+            }
+            if (priorReadingSessions.isNotEmpty()) {
+                val distinctDays = priorReadingSessions.map { it.dateKey }.distinct().size.coerceAtLeast(1)
+                val avg = priorReadingSessions.sumOf { it.durationMinutes } / distinctDays
+                return maxOf(1L, avg)
+            }
+            return 1L
+        }
+
+        fun resolvePriorityActionFromData(
+            summaryToday: DailySummary?,
+            sessionsToday: List<ActivitySession>,
+            checklistToday: List<ChecklistEntry>,
+            targetReadingMinutes: Long,
+            nowMillis: Long = System.currentTimeMillis()
+        ): QuickPulsePriorityAction {
+            val chantedDone = summaryToday?.chanted16Rounds == true
+            // Priority 1: Chanting always takes top priority until completed (highest in morning < 12 PM & whenever incomplete)
+            if (!chantedDone) {
+                return QuickPulsePriorityAction.OpenChanting
+            }
+
+            // Priority 2 (Equal): Book Reading & Prabhupada Lectures
+            val savedReadingMins = sessionsToday
+                .filter { it.activityType == "READING" && !it.isRunning }
+                .sumOf { it.durationMinutes }
+            val activeReadingElapsedMins = sessionsToday
+                .filter { it.activityType == "READING" && it.isRunning }
+                .sumOf { ((nowMillis - it.startTimeMillis).coerceAtLeast(0L) / 60_000L) }
+            val todayReadingMinutes = savedReadingMins + activeReadingElapsedMins
+
+            val readingPending = todayReadingMinutes < maxOf(1L, targetReadingMinutes)
+            val lecturePending = summaryToday?.prabhupadaLectureWatched != true
+
+            if (readingPending && lecturePending) {
+                return QuickPulsePriorityAction.ChooseReadingOrLecture(
+                    todayReadingMinutes = todayReadingMinutes,
+                    targetReadingMinutes = maxOf(1L, targetReadingMinutes)
+                )
+            }
+            if (readingPending) {
+                return QuickPulsePriorityAction.OpenReading
+            }
+            if (lecturePending) {
+                return QuickPulsePriorityAction.OpenLecture
+            }
+
+            // Priority 3 (Least): Daily Todo
+            val hasPendingTodo = checklistToday.isNotEmpty() && checklistToday.any { !it.isCompleted }
+            if (hasPendingTodo) {
+                return QuickPulsePriorityAction.OpenDailyTodo
+            }
+
+            return QuickPulsePriorityAction.AllCompleted
         }
     }
 
@@ -1647,11 +2287,18 @@ class DailyTrackerViewModel(
         private val repository: TrackerRepository,
         private val layoutPreferences: LayoutPreferences? = null,
         private val authManager: AuthManager? = null,
-        private val awarenessPreferences: AwarenessPreferences? = null
+        private val awarenessPreferences: AwarenessPreferences? = null,
+        private val appContext: Context? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return DailyTrackerViewModel(repository, layoutPreferences, authManager, awarenessPreferences) as T
+            return DailyTrackerViewModel(
+                repository = repository,
+                layoutPreferences = layoutPreferences,
+                authManager = authManager,
+                awarenessPreferences = awarenessPreferences,
+                appContext = appContext
+            ) as T
         }
     }
 }

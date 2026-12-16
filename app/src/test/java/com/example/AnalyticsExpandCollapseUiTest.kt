@@ -161,7 +161,7 @@ class AnalyticsExpandCollapseUiTest {
         composeTestRule.onNodeWithTag("morning_chanting_trend_chart_card_toggle").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Morning Chanted").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("7d Consistency Trend").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("3d Consistency Trend").performScrollTo().assertIsDisplayed()
 
         // Tap Maya Attack card header -> expands dedicated Maya Resistance view
         composeTestRule.onNodeWithTag("maya_attack_chart_card_toggle").performScrollTo().performClick()

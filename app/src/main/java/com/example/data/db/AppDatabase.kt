@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DailyChecklistCompletion::class,
         BookEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -109,6 +109,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val columns = listOf(
+                    "prabhupadaLectureWatchedUpdatedAtMillis",
+                    "chanted16RoundsUpdatedAtMillis",
+                    "strongMayaAttackUpdatedAtMillis",
+                    "sleepTimesUpdatedAtMillis",
+                    "notesUpdatedAtMillis"
+                )
+                for (column in columns) {
+                    try {
+                        db.execSQL("ALTER TABLE `daily_summaries` ADD COLUMN `$column` INTEGER NOT NULL DEFAULT 0")
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -116,7 +133,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "sadhana_tracker.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_3_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_3_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigrationFrom(1, 2)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

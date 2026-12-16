@@ -97,7 +97,7 @@ fun NotesAndLearningsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp)
+                .padding(14.dp)
         ) {
             // Header Row
             Row(
@@ -173,7 +173,7 @@ fun NotesAndLearningsCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Multi-line Text Area
             OutlinedTextField(
@@ -191,7 +191,7 @@ fun NotesAndLearningsCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     )
                 },
-                minLines = 4,
+                minLines = 3,
                 maxLines = 10,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -202,7 +202,7 @@ fun NotesAndLearningsCard(
                 )
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Action row: Save Button + Sync to Sheet Button
             Row(

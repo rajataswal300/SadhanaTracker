@@ -479,7 +479,7 @@ fun BookItemCard(
     val borderColor = when {
         isReading -> if (isAppInDarkTheme()) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color(0xFFF57C00).copy(alpha = 0.4f)
         isCompleted -> Color(0xFF2E7D32).copy(alpha = if (isAppInDarkTheme()) 0.4f else 0.35f)
-        else -> if (isAppInDarkTheme()) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f) else Color(0xFFE8DFD8)
+        else -> if (isAppInDarkTheme()) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
     }
 
     val cardBg = when {

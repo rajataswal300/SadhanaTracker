@@ -94,10 +94,10 @@ fun ActiveSessionBanner(
                             Icon(
                                 imageVector = if (isSleep) Icons.Default.Bedtime else Icons.Default.MenuBook,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = Color(0xFFF7F1E8),
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .background(Color.White.copy(alpha = 0.2f), CircleShape)
+                                    .background(Color(0xFFF7F1E8).copy(alpha = 0.2f), CircleShape)
                                     .padding(6.dp)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -105,7 +105,7 @@ fun ActiveSessionBanner(
                                 Text(
                                     text = bannerTitle,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = Color(0xFFF7F1E8).copy(alpha = 0.88f),
                                     fontWeight = FontWeight.Medium
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
@@ -124,8 +124,8 @@ fun ActiveSessionBanner(
                             modifier = Modifier
                                 .testTag("stop_session_button_${session.id}"),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = if (isSleep) Color(0xFF1A237E) else Color(0xFFE65100)
+                                containerColor = Color(0xFFF7F1E8),
+                                contentColor = if (isSleep) Color(0xFF1A237E) else Color(0xFFB84A27)
                             ),
                             shape = RoundedCornerShape(12.dp)
                         ) {
@@ -155,7 +155,7 @@ private fun LiveElapsedTimerText(
             fontWeight = FontWeight.Bold,
             fontSize = 22.sp
         ),
-        color = Color.White
+        color = Color(0xFFF7F1E8)
     )
 }
 

@@ -101,6 +101,19 @@ object AnalyticsHelper {
         return fullFmt.format(Date(parsed)) to shortFmt.format(Date(parsed))
     }
 
+    fun formatMissedSleepDateLabel(dateKey: String, todayKey: String): String {
+        val diff = daysBetweenDateKeys(dateKey, todayKey)
+        val parsed = parseDateKeyMillis(dateKey)
+        val formatted = parsed?.let {
+            SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(it))
+        } ?: dateKey
+        return when {
+            diff == 1 -> "Yesterday • $formatted"
+            diff > 1 -> "$formatted ($diff days ago)"
+            else -> formatted
+        }
+    }
+
     /**
      * Parses a saved clock time string (e.g. "10:30 PM", "04:45 AM", "22:15") into minutes since midnight [0..1439].
      */
@@ -282,8 +295,11 @@ object AnalyticsHelper {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val startCal = (todayCal.clone() as Calendar)
-        val endCal = (todayCal.clone() as Calendar)
+        val yesterdayCal = (todayCal.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        val startCal = (yesterdayCal.clone() as Calendar)
+        val endCal = (yesterdayCal.clone() as Calendar)
 
         when (period) {
             PeriodFilter.THREE_DAYS -> {
@@ -299,7 +315,8 @@ object AnalyticsHelper {
                 startCal.add(Calendar.DAY_OF_YEAR, -29)
             }
             PeriodFilter.ALL_TIME -> {
-                val sorted = existingDateKeys.filter { it.isNotBlank() }.sorted()
+                val yesterdayKey = dateFormat.format(yesterdayCal.time)
+                val sorted = existingDateKeys.filter { it.isNotBlank() && it <= yesterdayKey }.sorted()
                 val earliestMillis = sorted.firstOrNull()?.let { parseDateKeyMillis(it) }
                 if (earliestMillis != null && earliestMillis <= endCal.timeInMillis) {
                     startCal.timeInMillis = earliestMillis
@@ -323,7 +340,7 @@ object AnalyticsHelper {
                         startCal.add(Calendar.DAY_OF_YEAR, -(safeDays - 1))
                     }
                     else -> {
-                        startCal.add(Calendar.DAY_OF_YEAR, -9) // Default 10-day custom view
+                        startCal.add(Calendar.DAY_OF_YEAR, -9) // Default 10-day custom view ending yesterday
                     }
                 }
             }
@@ -427,6 +444,10 @@ object AnalyticsHelper {
         )
 
         val todayKey = formatDateKey(nowMillis)
+        val yesterdayKey = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, -1)
+        }.let { formatDateKey(it.timeInMillis) }
         val summariesByDate = summaries.associateBy { it.dateKey }
         val sessionsByDate = sessions.groupBy { it.dateKey }
         val completionsByDate = checklistCompletions.groupBy { it.dateKey }
@@ -441,6 +462,8 @@ object AnalyticsHelper {
         var globalLongestStreak = 0
         var chantingRunningStreak = 0
         var chantingLongestStreak = 0
+        var lectureRunningStreak = 0
+        var lectureLongestStreak = 0
         var lastAttackKey: String? = null
         var totalAttacksAllTime = 0
         var attacksWithMissedChanting = 0
@@ -468,13 +491,27 @@ object AnalyticsHelper {
                 val key = dateFormat.format(iterCal.time)
                 val summary = summariesByDate[key]
                 val isChantedMorning = summary?.chanted16Rounds == true
-                if (isChantedMorning) {
-                    chantingRunningStreak++
-                    if (chantingRunningStreak > chantingLongestStreak) {
-                        chantingLongestStreak = chantingRunningStreak
+                val isLectureWatched = summary?.prabhupadaLectureWatched == true
+
+                // Chanting and lecture streaks count completed days up through yesterday only
+                if (key <= yesterdayKey) {
+                    if (isChantedMorning) {
+                        chantingRunningStreak++
+                        if (chantingRunningStreak > chantingLongestStreak) {
+                            chantingLongestStreak = chantingRunningStreak
+                        }
+                    } else {
+                        chantingRunningStreak = 0
                     }
-                } else {
-                    chantingRunningStreak = 0
+
+                    if (isLectureWatched) {
+                        lectureRunningStreak++
+                        if (lectureRunningStreak > lectureLongestStreak) {
+                            lectureLongestStreak = lectureRunningStreak
+                        }
+                    } else {
+                        lectureRunningStreak = 0
+                    }
                 }
 
                 val isAttack = summary?.strongMayaAttack == true
@@ -584,10 +621,11 @@ object AnalyticsHelper {
         val lectureDays = dailyItems.count { it.lectureWatched }
         val chantedDays = dailyItems.count { it.chanted16Rounds }
         val mayaDays = dailyItems.count { it.strongMayaAttack }
+        val loggedSleepDays = dailyItems.count { it.sleepMinutes > 0 }
 
-        val avgSleep = totalSleepMins.toDouble() / daysCount
-        val avgNight = totalNightSleepMins.toDouble() / daysCount
-        val avgNap = totalNapMins.toDouble() / daysCount
+        val avgSleep = if (loggedSleepDays > 0) totalSleepMins.toDouble() / loggedSleepDays else 0.0
+        val avgNight = if (loggedSleepDays > 0) totalNightSleepMins.toDouble() / loggedSleepDays else 0.0
+        val avgNap = if (loggedSleepDays > 0) totalNapMins.toDouble() / loggedSleepDays else 0.0
         val avgRead = totalReadMins.toDouble() / daysCount
         val consistency = ((lectureDays.toDouble() / daysCount) * 100).toInt()
         val chantedConsistency = ((chantedDays.toDouble() / daysCount) * 100).toInt()
@@ -680,6 +718,19 @@ object AnalyticsHelper {
             formatDelta = { "${it.roundToInt()}%" }
         )
 
+        val lectureSeries = dailyItems.mapIndexed { idx, item ->
+            if (firstActiveIndex in 0..idx) {
+                if (item.lectureWatched) 100.0 else 0.0
+            } else {
+                null
+            }
+        }
+        val lectureTrend = computeTrend(
+            values = lectureSeries,
+            minChangeThreshold = 8.0,
+            formatDelta = { "${it.roundToInt()}%" }
+        )
+
         val daysSinceLastAttack = lastAttackKey?.let { daysBetweenDateKeys(it, todayKey) }
         val (lastAttackDisplay, lastAttackShortDisplay) = if (lastAttackKey != null) {
             formatMayaAttackDateLabels(lastAttackKey, todayKey)
@@ -715,6 +766,7 @@ object AnalyticsHelper {
             chanted16RoundsDays = chantedDays,
             mayaAttackDays = mayaDays,
             totalDays = daysCount,
+            loggedSleepDays = loggedSleepDays,
             consistencyPercentage = consistency,
             chantedConsistencyPercentage = chantedConsistency,
             dailyItems = dailyItems,
@@ -731,6 +783,9 @@ object AnalyticsHelper {
             chantingTrend = chantingTrend,
             currentChantingStreakDays = chantingRunningStreak,
             longestChantingStreakDays = chantingLongestStreak,
+            lectureTrend = lectureTrend,
+            currentLectureStreakDays = lectureRunningStreak,
+            longestLectureStreakDays = lectureLongestStreak,
             mayaInsights = mayaInsights
         )
     }

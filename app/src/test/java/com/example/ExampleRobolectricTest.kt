@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.db.AppDatabase
@@ -12,6 +13,7 @@ import com.example.data.awareness.AwarenessPreferences
 import com.example.data.repository.TrackerRepository
 import com.example.ui.components.TimerHelpers
 import com.example.util.YouTubePlaylistHelper
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -1811,6 +1813,96 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `FirestoreSyncRepository per-field merge and partial payload preserve chanted16Rounds across devices`() = runBlocking {
+        // 1. Targeted CHANTED payload writes only chanting fields and never overwrites lecture/maya/notes/sleep
+        val chantingSummary = DailySummary(
+            dateKey = "2026-11-26",
+            chanted16Rounds = true,
+            chanted16RoundsUpdatedAtMillis = 1000L,
+            updatedAtMillis = 1000L
+        )
+        val targetedPayload = com.example.data.firestore.FirestoreSyncRepository.buildDailySummaryPayload(
+            summary = chantingSummary,
+            fields = setOf(com.example.data.firestore.SummaryField.CHANTED)
+        )
+        assertEquals(true, targetedPayload["chanted16Rounds"])
+        assertEquals(1000L, targetedPayload["chanted16RoundsUpdatedAtMillis"])
+        assertFalse(targetedPayload.containsKey("prabhupadaLectureWatched"))
+        assertFalse(targetedPayload.containsKey("strongMayaAttack"))
+        assertFalse(targetedPayload.containsKey("notes"))
+        assertFalse(targetedPayload.containsKey("wakeUpTime"))
+        assertFalse(targetedPayload.containsKey("bedTimePreviousNight"))
+
+        // 2. Device B logged wake-up & notes AFTER Device A chanted (local updatedAtMillis = 5000L > remote 1000L),
+        //    but Device B never touched chanting (chanted16RoundsUpdatedAtMillis = 0L).
+        //    Device B must receive chanted16Rounds = true from Device A and must NOT overwrite Firestore with false!
+        val deviceBLocal = DailySummary(
+            dateKey = "2026-11-26",
+            chanted16Rounds = false,
+            chanted16RoundsUpdatedAtMillis = 0L,
+            wakeUpTime = "06:30 AM",
+            notes = "Morning reflection",
+            sleepTimesUpdatedAtMillis = 5000L,
+            notesUpdatedAtMillis = 5000L,
+            updatedAtMillis = 5000L
+        )
+        val deviceARemote = DailySummary(
+            dateKey = "2026-11-26",
+            chanted16Rounds = true,
+            chanted16RoundsUpdatedAtMillis = 1000L,
+            updatedAtMillis = 1000L
+        )
+        val mergedOnB = com.example.data.firestore.FirestoreSyncRepository.mergeDailySummary(
+            local = deviceBLocal,
+            remote = deviceARemote,
+            nightSleepForDate = null
+        )
+        assertTrue("Device B must reflect Device A's chanted16Rounds = true", mergedOnB.chanted16Rounds)
+        assertEquals(1000L, mergedOnB.chanted16RoundsUpdatedAtMillis)
+        assertEquals("06:30 AM", mergedOnB.wakeUpTime)
+        assertEquals("Morning reflection", mergedOnB.notes)
+
+        // Incremental upload from Device B before merge must NOT include chanted16Rounds = false
+        val incrementalUploadFromB = com.example.data.firestore.FirestoreSyncRepository.buildIncrementalSummaryUploadPayload(
+            local = deviceBLocal,
+            remote = deviceARemote
+        )
+        assertNotNull(incrementalUploadFromB)
+        assertFalse(incrementalUploadFromB!!.containsKey("chanted16Rounds"))
+        assertEquals("06:30 AM", incrementalUploadFromB["wakeUpTime"])
+        assertEquals("Morning reflection", incrementalUploadFromB["notes"])
+
+        // 3. Explicit toggle back to false on Device A (chanted16RoundsUpdatedAtMillis = 8000L) syncs to Device B
+        val remoteToggledOff = deviceARemote.copy(
+            chanted16Rounds = false,
+            chanted16RoundsUpdatedAtMillis = 8000L,
+            updatedAtMillis = 8000L
+        )
+        val mergedAfterOff = com.example.data.firestore.FirestoreSyncRepository.mergeDailySummary(
+            local = mergedOnB,
+            remote = remoteToggledOff,
+            nightSleepForDate = null
+        )
+        assertFalse("Explicit toggle off with newer timestamp should propagate", mergedAfterOff.chanted16Rounds)
+
+        // 4. Repository setChanted16Rounds records per-field timestamp
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = TrackerRepository(db.activityDao(), db.bookDao())
+            repo.setChanted16Rounds("2026-11-26", true)
+            val saved = db.activityDao().getDailySummaryOnce("2026-11-26")
+            assertNotNull(saved)
+            assertTrue(saved!!.chanted16Rounds)
+            assertTrue(saved.chanted16RoundsUpdatedAtMillis > 0L)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `PlaylistSourceHelper parses and detects both YouTube and Google Drive playlists generically`() {
         // 1. YouTube playlist URLs & IDs
         val ytPlaylist = com.example.util.PlaylistSourceHelper.parsePlaylistInput(
@@ -2011,14 +2103,14 @@ class ExampleRobolectricTest {
         }
         val anchorMillis = anchorCal.timeInMillis
 
-        // 1. Duration resolution: 3D, 1W, 2W, 1M, Custom N days, Custom explicit dates
+        // 1. Duration resolution: 3D, 1W, 2W, 1M, Custom N days, Custom explicit dates (always excluding current day)
         val (keys3d, _) = com.example.ui.viewmodel.AnalyticsHelper.resolveDateRange(
             period = com.example.ui.viewmodel.PeriodFilter.THREE_DAYS,
             customRange = com.example.ui.viewmodel.CustomDateRange(),
             existingDateKeys = emptyList(),
             nowMillis = anchorMillis
         )
-        assertEquals(listOf("2026-11-14", "2026-11-15", "2026-11-16"), keys3d)
+        assertEquals(listOf("2026-11-13", "2026-11-14", "2026-11-15"), keys3d)
 
         val (keys7d, _) = com.example.ui.viewmodel.AnalyticsHelper.resolveDateRange(
             period = com.example.ui.viewmodel.PeriodFilter.THIS_WEEK,
@@ -2027,6 +2119,7 @@ class ExampleRobolectricTest {
             nowMillis = anchorMillis
         )
         assertEquals(7, keys7d.size)
+        assertEquals("2026-11-15", keys7d.last())
 
         val (keys30d, _) = com.example.ui.viewmodel.AnalyticsHelper.resolveDateRange(
             period = com.example.ui.viewmodel.PeriodFilter.THIS_MONTH,
@@ -2035,6 +2128,7 @@ class ExampleRobolectricTest {
             nowMillis = anchorMillis
         )
         assertEquals(30, keys30d.size)
+        assertEquals("2026-11-15", keys30d.last())
 
         val (keysCustom5d, _) = com.example.ui.viewmodel.AnalyticsHelper.resolveDateRange(
             period = com.example.ui.viewmodel.PeriodFilter.CUSTOM,
@@ -2043,7 +2137,8 @@ class ExampleRobolectricTest {
             nowMillis = anchorMillis
         )
         assertEquals(5, keysCustom5d.size)
-        assertEquals("2026-11-12", keysCustom5d.first())
+        assertEquals("2026-11-11", keysCustom5d.first())
+        assertEquals("2026-11-15", keysCustom5d.last())
 
         val (keysCustomRange, _) = com.example.ui.viewmodel.AnalyticsHelper.resolveDateRange(
             period = com.example.ui.viewmodel.PeriodFilter.CUSTOM,
@@ -2056,7 +2151,13 @@ class ExampleRobolectricTest {
         )
         assertEquals(listOf("2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"), keysCustomRange)
 
-        // 2. Increasing sleep, decreasing reading, bedtime shifting later across midnight, checklist rate
+        // 2. Anchor today on Nov 17 so Nov 14..16 are previous 3 days; seed extreme today (Nov 17) data to prove it is ignored
+        val nextDayCal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.NOVEMBER, 17, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nextDayMillis = nextDayCal.timeInMillis
+
         val sessions = listOf(
             ActivitySession(dateKey = "2026-11-14", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 330),
             ActivitySession(dateKey = "2026-11-15", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 390),
@@ -2064,7 +2165,10 @@ class ExampleRobolectricTest {
             ActivitySession(dateKey = "2026-11-16", activityType = "SLEEP", subType = "DAY_NAP", durationMinutes = 30),
             ActivitySession(dateKey = "2026-11-14", activityType = "READING", subType = "READING", durationMinutes = 60),
             ActivitySession(dateKey = "2026-11-15", activityType = "READING", subType = "READING", durationMinutes = 40),
-            ActivitySession(dateKey = "2026-11-16", activityType = "READING", subType = "READING", durationMinutes = 20)
+            ActivitySession(dateKey = "2026-11-16", activityType = "READING", subType = "READING", durationMinutes = 20),
+            // Current day (Nov 17) reading/sleep must NOT be included in 3D trends or totals
+            ActivitySession(dateKey = "2026-11-17", activityType = "READING", subType = "READING", durationMinutes = 240),
+            ActivitySession(dateKey = "2026-11-17", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 60)
         )
         val summaries = listOf(
             DailySummary(
@@ -2079,15 +2183,21 @@ class ExampleRobolectricTest {
                 bedTimePreviousNight = "11:15 PM",
                 wakeUpTime = "04:30 AM",
                 chanted16Rounds = true,
-                prabhupadaLectureWatched = false
+                prabhupadaLectureWatched = true
             ),
             DailySummary(
                 dateKey = "2026-11-16",
                 bedTimePreviousNight = "12:30 AM",
                 wakeUpTime = "05:00 AM",
-                chanted16Rounds = false,
+                chanted16Rounds = true,
                 prabhupadaLectureWatched = true,
                 strongMayaAttack = true
+            ),
+            // Today (Nov 17) unchecked toggles must NOT wipe completed-day streaks
+            DailySummary(
+                dateKey = "2026-11-17",
+                chanted16Rounds = false,
+                prabhupadaLectureWatched = false
             )
         )
         val completions = listOf(
@@ -2105,10 +2215,15 @@ class ExampleRobolectricTest {
             summaries = summaries,
             checklistTotalCount = 2,
             checklistCompletions = completions,
-            nowMillis = anchorMillis
+            nowMillis = nextDayMillis
         )
 
         assertEquals(3, report3d.totalDays)
+        assertEquals(listOf("2026-11-14", "2026-11-15", "2026-11-16"), report3d.dailyItems.map { it.dateKey })
+        assertEquals(120L, report3d.totalReadingMinutes)
+        assertEquals(40.0, report3d.averageReadingMinutes, 0.01)
+        assertEquals(3, report3d.currentChantingStreakDays)
+        assertEquals(3, report3d.currentLectureStreakDays)
         assertEquals(com.example.ui.viewmodel.TrendDirection.INCREASING, report3d.sleepTrend.direction)
         assertEquals(com.example.ui.viewmodel.TrendDirection.DECREASING, report3d.readingTrend.direction)
         // 10:00 PM -> 12:30 AM is shifting LATER (+150m), not backwards
@@ -2126,11 +2241,12 @@ class ExampleRobolectricTest {
         assertEquals(100, day3.checklistPercent)
         assertEquals(50, report3d.dailyItems.first().checklistPercent)
 
-        // 3. Steady sleep trend check when variation is < 15m
+        // 3. Steady sleep trend check when variation is < 15m across previous 3 days (Nov 13..15 when today is Nov 16)
         val steadySessions = listOf(
-            ActivitySession(dateKey = "2026-11-14", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 420),
-            ActivitySession(dateKey = "2026-11-15", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 425),
-            ActivitySession(dateKey = "2026-11-16", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 422)
+            ActivitySession(dateKey = "2026-11-13", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 420),
+            ActivitySession(dateKey = "2026-11-14", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 425),
+            ActivitySession(dateKey = "2026-11-15", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 422),
+            ActivitySession(dateKey = "2026-11-16", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 120)
         )
         val steadyReport = com.example.ui.viewmodel.AnalyticsHelper.buildConsolidatedReport(
             period = com.example.ui.viewmodel.PeriodFilter.THREE_DAYS,
@@ -2227,9 +2343,9 @@ class ExampleRobolectricTest {
         assertEquals(4, cleanReport.mayaInsights.currentCleanStreakDays)
         assertEquals(4, cleanReport.mayaInsights.longestCleanStreakDays)
         assertEquals(0, cleanReport.mayaInsights.totalAttacksAllTime)
-        assertEquals(listOf(2, 3, 4), cleanReport.dailyItems.map { it.mayaCleanStreakDays })
+        assertEquals(listOf(1, 2, 3), cleanReport.dailyItems.map { it.mayaCleanStreakDays })
 
-        // 2. Attack 8 days ago (Nov 10) + earlier attack (Nov 4) while viewing 3D window (Nov 16..18)
+        // 2. Attack 8 days ago (Nov 10) + earlier attack (Nov 4) while viewing 3D window (Nov 15..17, excluding today Nov 18)
         val attackSummaries = listOf(
             DailySummary(dateKey = "2026-11-01", chanted16Rounds = true, prabhupadaLectureWatched = true),
             DailySummary(dateKey = "2026-11-04", chanted16Rounds = false, prabhupadaLectureWatched = false, strongMayaAttack = true),
@@ -2261,7 +2377,7 @@ class ExampleRobolectricTest {
         assertEquals(1, attackReport3d.mayaInsights.attacksWithMissedLecture)
         assertEquals(1, attackReport3d.mayaInsights.attacksWithLoggedSleep)
         assertEquals(1, attackReport3d.mayaInsights.attacksWithShortSleep)
-        assertEquals(listOf(6, 7, 8), attackReport3d.dailyItems.map { it.mayaCleanStreakDays })
+        assertEquals(listOf(5, 6, 7), attackReport3d.dailyItems.map { it.mayaCleanStreakDays })
 
         // 3. Attack yesterday (Nov 17) -> 1 day ago, "Yesterday"
         val yestReport = com.example.ui.viewmodel.AnalyticsHelper.buildConsolidatedReport(
@@ -2276,8 +2392,223 @@ class ExampleRobolectricTest {
         assertEquals(1, yestReport.mayaInsights.daysSinceLastAttack)
         assertEquals("Yesterday", yestReport.mayaInsights.lastAttackDisplay)
         assertEquals(1, yestReport.mayaInsights.currentCleanStreakDays)
-        assertEquals(listOf(0, 0, 1), yestReport.dailyItems.map { it.mayaCleanStreakDays })
+        assertEquals(listOf(0, 0, 0), yestReport.dailyItems.map { it.mayaCleanStreakDays })
+    }
+
+    @Test
+    fun `AnalyticsHelper sleep averages divide only by logged sleep days and handle zero logged days safely`() {
+        val anchorCal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 10, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val anchorMillis = anchorCal.timeInMillis
+
+        // 7-day window is Dec 3..Dec 9 (since anchor is Dec 10).
+        // Log sleep on only 4 of 7 days (3 missed sleep days: Dec 7, Dec 8, Dec 9).
+        val sessions = listOf(
+            ActivitySession(dateKey = "2026-12-03", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 420),
+            ActivitySession(dateKey = "2026-12-04", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 450),
+            ActivitySession(dateKey = "2026-12-05", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 420),
+            ActivitySession(dateKey = "2026-12-05", activityType = "SLEEP", subType = "DAY_NAP", durationMinutes = 30),
+            ActivitySession(dateKey = "2026-12-06", activityType = "SLEEP", subType = "NIGHT_SLEEP", durationMinutes = 420),
+            ActivitySession(dateKey = "2026-12-06", activityType = "SLEEP", subType = "DAY_NAP", durationMinutes = 30),
+            // Reading should still average across all 7 calendar days (70 / 7 = 10.0)
+            ActivitySession(dateKey = "2026-12-03", activityType = "READING", subType = "READING", durationMinutes = 35),
+            ActivitySession(dateKey = "2026-12-04", activityType = "READING", subType = "READING", durationMinutes = 35)
+        )
+
+        val partialReport = com.example.ui.viewmodel.AnalyticsHelper.buildConsolidatedReport(
+            period = com.example.ui.viewmodel.PeriodFilter.THIS_WEEK,
+            customRange = com.example.ui.viewmodel.CustomDateRange(),
+            sessions = sessions,
+            summaries = emptyList(),
+            checklistTotalCount = 0,
+            checklistCompletions = emptyList(),
+            nowMillis = anchorMillis
+        )
+
+        assertEquals(7, partialReport.totalDays)
+        assertEquals(4, partialReport.loggedSleepDays)
+        assertEquals(1770L, partialReport.totalSleepMinutes)
+        assertEquals(442.5, partialReport.averageSleepMinutes, 0.01)
+        assertEquals(427.5, partialReport.averageNightSleepMinutes, 0.01)
+        assertEquals(15.0, partialReport.averageNapMinutes, 0.01)
+        assertEquals(
+            partialReport.averageSleepMinutes,
+            partialReport.averageNightSleepMinutes + partialReport.averageNapMinutes,
+            0.01
+        )
+        assertEquals(10.0, partialReport.averageReadingMinutes, 0.01)
+
+        // Zero logged sleep days should safely return 0.0 without NaN
+        val emptyReport = com.example.ui.viewmodel.AnalyticsHelper.buildConsolidatedReport(
+            period = com.example.ui.viewmodel.PeriodFilter.THIS_WEEK,
+            customRange = com.example.ui.viewmodel.CustomDateRange(),
+            sessions = emptyList(),
+            summaries = emptyList(),
+            checklistTotalCount = 0,
+            checklistCompletions = emptyList(),
+            nowMillis = anchorMillis
+        )
+
+        assertEquals(7, emptyReport.totalDays)
+        assertEquals(0, emptyReport.loggedSleepDays)
+        assertEquals(0.0, emptyReport.averageSleepMinutes, 0.001)
+        assertEquals(0.0, emptyReport.averageNightSleepMinutes, 0.001)
+        assertEquals(0.0, emptyReport.averageNapMinutes, 0.001)
+    }
+
+    @Test
+    fun `AppThemeMode persists across LayoutPreferences and DailyTrackerViewModel instances`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.example.data.prefs.LayoutPreferences(context)
+        prefs.saveAppThemeMode(com.example.data.model.AppThemeMode.DEFAULT)
+
+        val vm1 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertEquals(com.example.data.model.AppThemeMode.SYSTEM, vm1.themeMode.value)
+
+        vm1.setThemeMode(com.example.data.model.AppThemeMode.LIGHT)
+        assertEquals(com.example.data.model.AppThemeMode.LIGHT, vm1.themeMode.value)
+        assertEquals(com.example.data.model.AppThemeMode.LIGHT, prefs.getAppThemeMode())
+
+        val vm2 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertEquals(com.example.data.model.AppThemeMode.LIGHT, vm2.themeMode.value)
+
+        vm2.setThemeMode(com.example.data.model.AppThemeMode.DARK)
+        assertEquals(com.example.data.model.AppThemeMode.DARK, prefs.getAppThemeMode())
+
+        // Clean up back to default
+        vm2.setThemeMode(com.example.data.model.AppThemeMode.SYSTEM)
+        vm1.viewModelScope.cancel()
+        vm2.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `DismissedMissedSleep dates persist across LayoutPreferences and DailyTrackerViewModel and clear when logged`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.example.data.prefs.LayoutPreferences(context)
+        val day1 = "2026-12-07"
+        val day2 = "2026-12-08"
+        val day3 = "2026-12-09"
+        val futureMissedDay = "2026-12-10"
+        listOf(day1, day2, day3, futureMissedDay).forEach { prefs.clearDismissedMissedSleepDate(it) }
+
+        val vm1 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        vm1.dismissMissedSleepDate(day1)
+        assertTrue(day1 in vm1.dismissedMissedSleepDates.value)
+        assertTrue(day1 in prefs.getDismissedMissedSleepDates())
+
+        vm1.dismissAllMissedSleepDates(listOf(day2, day3))
+        assertTrue(setOf(day1, day2, day3).all { it in vm1.dismissedMissedSleepDates.value })
+
+        // Simulate app restart with fresh ViewModel
+        val vm2 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertTrue(setOf(day1, day2, day3).all { it in vm2.dismissedMissedSleepDates.value })
+        // Newly missed future day is not dismissed
+        assertFalse(futureMissedDay in vm2.dismissedMissedSleepDates.value)
+
+        // Logging retroactive sleep for a skipped date clears its dismissed flag
+        val now = System.currentTimeMillis()
+        vm2.recordRetroactiveSleep(
+            dateKey = day1,
+            bedTime = "10:00 PM",
+            wakeTime = "05:00 AM",
+            durationMinutes = 420L,
+            startMillis = now - 420L * 60_000L,
+            endMillis = now
+        )
+        assertFalse(day1 in vm2.dismissedMissedSleepDates.value)
+        assertFalse(day1 in prefs.getDismissedMissedSleepDates())
+        assertTrue(day2 in vm2.dismissedMissedSleepDates.value)
+
+        listOf(day1, day2, day3, futureMissedDay).forEach { prefs.clearDismissedMissedSleepDate(it) }
+        vm1.viewModelScope.cancel()
+        vm2.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `HomeClockSettings persist across LayoutPreferences and DailyTrackerViewModel instances`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("sadhana_layout_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = com.example.data.prefs.LayoutPreferences(context)
+
+        // Fresh unset preferences default to clock disabled and seconds disabled
+        val freshSettings = prefs.getHomeClockSettings()
+        assertFalse(freshSettings.isEnabled)
+        assertFalse(freshSettings.showSeconds)
+        assertEquals(com.example.data.model.HomeClockSettings(), freshSettings)
+
+        val vm1 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertEquals(com.example.data.model.HomeClockSettings(), vm1.homeClockSettings.value)
+
+        // Enabling the clock leaves seconds disabled until manually enabled
+        vm1.setHomeClockEnabled(true)
+        assertTrue(vm1.homeClockSettings.value.isEnabled)
+        assertFalse(vm1.homeClockSettings.value.showSeconds)
+
+        // Update showSeconds, fontScale, and pure white (0xFFFFFFFF == -1 signed Int)
+        vm1.setHomeClockShowSeconds(true)
+        vm1.setHomeClockCustomColor(0xFFFFFFFF.toInt())
+        vm1.setHomeClockFontScale(1.30f)
+
+        val expectedUpdated = com.example.data.model.HomeClockSettings(
+            isEnabled = true,
+            showSeconds = true,
+            customColorArgb = 0xFFFFFFFF.toInt(),
+            fontScale = 1.30f
+        )
+        assertEquals(expectedUpdated, vm1.homeClockSettings.value)
+        assertEquals(expectedUpdated, prefs.getHomeClockSettings())
+
+        // Verify out-of-range fontScale clamps cleanly within [0.50f, 1.50f]
+        vm1.setHomeClockFontScale(2.50f)
+        assertEquals(1.50f, vm1.homeClockSettings.value.fontScale, 0.001f)
+        vm1.setHomeClockFontScale(0.10f)
+        assertEquals(0.50f, vm1.homeClockSettings.value.fontScale, 0.001f)
+        vm1.setHomeClockFontScale(1.30f)
+
+        // Verify previously saved preferences stay intact across a new ViewModel instance
+        val vm2 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertEquals(expectedUpdated, vm2.homeClockSettings.value)
+
+        // Reset restores defaults (isEnabled = false, showSeconds = false, fontScale = 1.0f, customColorArgb = null)
+        vm2.resetHomeClockSettings()
+        assertEquals(com.example.data.model.HomeClockSettings(), vm2.homeClockSettings.value)
+        assertFalse(prefs.getHomeClockSettings().isEnabled)
+        assertFalse(prefs.getHomeClockSettings().showSeconds)
+        assertNull(prefs.getHomeClockSettings().customColorArgb)
+        assertEquals(1.00f, prefs.getHomeClockSettings().fontScale, 0.001f)
+
+        // Verify safe bounds capping prevents oversized fontScale from overflowing narrow or short gaps
+        val cappedTightGapSp = com.example.ui.components.computeHomeClockFontSizeSp(
+            maxWidthDp = 360f,
+            maxHeightDp = 70f,
+            showSeconds = true,
+            fontScale = 1.50f
+        )
+        assertTrue("Tight vertical gap should cap font size <= 54.6sp, was $cappedTightGapSp", cappedTightGapSp <= 55f)
+
+        val normalSp = com.example.ui.components.computeHomeClockFontSizeSp(
+            maxWidthDp = 372f,
+            maxHeightDp = 320f,
+            showSeconds = true,
+            fontScale = 1.00f
+        )
+        val smallSp = com.example.ui.components.computeHomeClockFontSizeSp(
+            maxWidthDp = 372f,
+            maxHeightDp = 320f,
+            showSeconds = true,
+            fontScale = 0.50f
+        )
+        val largeSp = com.example.ui.components.computeHomeClockFontSizeSp(
+            maxWidthDp = 372f,
+            maxHeightDp = 320f,
+            showSeconds = true,
+            fontScale = 1.50f
+        )
+        assertTrue("Expected small ($smallSp) < normal ($normalSp) < large ($largeSp)", smallSp < normalSp && normalSp < largeSp)
+
+        vm1.viewModelScope.cancel()
+        vm2.viewModelScope.cancel()
     }
 }
-
-

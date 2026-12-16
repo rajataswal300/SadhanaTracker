@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudDone
@@ -54,7 +56,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.firestore.SyncStatus
+import com.example.data.model.ActivitySession
+import com.example.data.model.BookEntity
+import com.example.data.model.ChecklistItem
+import com.example.data.model.DailyChecklistCompletion
+import com.example.data.model.DailySummary
 import com.example.ui.viewmodel.DailyTrackerViewModel
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.launch
@@ -78,55 +86,119 @@ fun AccountSyncSheet(
 
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
 
+    val allSummaries by viewModel.allSummaries.collectAsStateWithLifecycle()
+    val allSessions by viewModel.allSessions.collectAsStateWithLifecycle()
+    val allChecklistItems by viewModel.allChecklistItems.collectAsStateWithLifecycle()
+    val allCompletions by viewModel.allChecklistCompletions.collectAsStateWithLifecycle()
+    val allBooks by viewModel.allBooks.collectAsStateWithLifecycle()
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 36.dp)
-                .testTag("account_sync_sheet"),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (currentUser != null) {
-                // Logged-in State
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val initial = (currentUser.displayName ?: currentUser.email ?: "U")
-                        .firstOrNull()?.uppercase() ?: "U"
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+        AccountSyncSheetContent(
+            isSignedIn = currentUser != null,
+            displayName = currentUser?.displayName,
+            email = currentUser?.email,
+            syncStatus = syncStatus,
+            lastSyncTimeMillis = lastSyncTimeMillis,
+            isSigningIn = isSigningIn,
+            onTriggerManualSync = {
+                viewModel.triggerManualSync()
+                Toast.makeText(context, "Syncing data now...", Toast.LENGTH_SHORT).show()
+            },
+            onSignInWithGoogle = {
+                isSigningIn = true
+                viewModel.signInWithGoogle(context) { success, error ->
+                    isSigningIn = false
+                    if (success) {
+                        Toast.makeText(context, "Signed in successfully! Syncing your data...", Toast.LENGTH_SHORT).show()
+                    } else if (!error.isNullOrBlank() && !error.contains("cancelled", ignoreCase = true)) {
+                        Toast.makeText(context, "Sign-in: $error", Toast.LENGTH_LONG).show()
+                    }
                 }
+            },
+            onSignOut = {
+                viewModel.signOut()
+                Toast.makeText(context, "Signed out of Google account", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            },
+            allSummaries = allSummaries,
+            allSessions = allSessions,
+            allChecklistItems = allChecklistItems,
+            allCompletions = allCompletions,
+            allBooks = allBooks,
+            timeFormatter = timeFormatter
+        )
+    }
+}
 
-                Spacer(modifier = Modifier.height(12.dp))
+@Composable
+internal fun AccountSyncSheetContent(
+    isSignedIn: Boolean,
+    displayName: String?,
+    email: String?,
+    syncStatus: SyncStatus,
+    lastSyncTimeMillis: Long?,
+    isSigningIn: Boolean,
+    onTriggerManualSync: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
+    onSignOut: () -> Unit,
+    allSummaries: List<DailySummary>,
+    allSessions: List<ActivitySession>,
+    allChecklistItems: List<ChecklistItem>,
+    allCompletions: List<DailyChecklistCompletion>,
+    allBooks: List<BookEntity>,
+    timeFormatter: SimpleDateFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+) {
+    val scrollState = rememberScrollState()
 
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 36.dp)
+            .testTag("account_sync_sheet"),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (isSignedIn) {
+            // Logged-in State
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                val initial = (displayName ?: email ?: "U")
+                    .firstOrNull()?.uppercase() ?: "U"
                 Text(
-                    text = currentUser.displayName ?: "Sadhaka",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = initial,
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
+            }
 
-                Text(
-                    text = currentUser.email ?: "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Spacer(modifier = Modifier.height(12.dp))
 
-                Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = displayName ?: "Sadhaka",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Text(
+                text = email ?: "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
 
                 // Sync Status Box
                 Surface(
@@ -199,86 +271,90 @@ fun AccountSyncSheet(
                                 }
                             }
 
-                            FilledTonalButton(
-                                onClick = {
-                                    viewModel.triggerManualSync()
-                                    Toast.makeText(context, "Syncing data now...", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.testTag("manual_sync_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Sync Now",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync Now", fontSize = 12.sp)
-                            }
+                        FilledTonalButton(
+                            onClick = onTriggerManualSync,
+                            modifier = Modifier.testTag("manual_sync_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Sync Now",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Now", fontSize = 12.sp)
                         }
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-                // Multi-device explanation card
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Devices,
-                            contentDescription = "Multi-device",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Cross-Device Synchronization",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "To access all your data on another Android phone or tablet, install this app on that device and log in with this same Google account (${currentUser.email}). Your sadhana logs, reading books, and Prabhupada Lecture playlist sequence will synchronize in real-time!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-                }
+            // Google Sheets & Visual Graphs right below Real-time sync / Sync Now
+            GoogleSheetsIntegrationCard(
+                allSummaries = allSummaries,
+                allSessions = allSessions,
+                allChecklistItems = allChecklistItems,
+                allCompletions = allCompletions,
+                allBooks = allBooks
+            )
 
-                Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-                OutlinedButton(
-                    onClick = {
-                        viewModel.signOut()
-                        Toast.makeText(context, "Signed out of Google account", Toast.LENGTH_SHORT).show()
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sign_out_button"),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
+            // Multi-device explanation card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Logout,
-                        contentDescription = "Sign Out",
-                        modifier = Modifier.size(18.dp)
+                        imageVector = Icons.Default.Devices,
+                        contentDescription = "Multi-device",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Sign Out")
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Cross-Device Synchronization",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "To access all your data on another Android phone or tablet, install this app on that device and log in with this same Google account (${email.orEmpty()}). Your sadhana logs, reading books, and Prabhupada Lecture playlist sequence will synchronize in real-time!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 18.sp
+                        )
+                    }
                 }
-            } else {
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sign_out_button"),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Logout,
+                    contentDescription = "Sign Out",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Sign Out")
+            }
+        } else {
                 // Not Signed In State
                 Box(
                     modifier = Modifier
@@ -353,17 +429,7 @@ fun AccountSyncSheet(
                     )
                 } else {
                     Button(
-                        onClick = {
-                            isSigningIn = true
-                            viewModel.signInWithGoogle(context) { success, error ->
-                                isSigningIn = false
-                                if (success) {
-                                    Toast.makeText(context, "Signed in successfully! Syncing your data...", Toast.LENGTH_SHORT).show()
-                                } else if (!error.isNullOrBlank() && !error.contains("cancelled", ignoreCase = true)) {
-                                    Toast.makeText(context, "Sign-in: $error", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        },
+                        onClick = onSignInWithGoogle,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -383,9 +449,21 @@ fun AccountSyncSheet(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // Google Sheets & Visual Graphs available in guest mode too
+                GoogleSheetsIntegrationCard(
+                    allSummaries = allSummaries,
+                    allSessions = allSessions,
+                    allChecklistItems = allChecklistItems,
+                    allCompletions = allCompletions,
+                    allBooks = allBooks
+                )
             }
         }
-    }
 }
 
 @Composable

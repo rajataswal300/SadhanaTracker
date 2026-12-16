@@ -1,22 +1,10 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,15 +13,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ActivitySession
 import com.example.data.model.DailySummary
+import com.example.data.model.SubScreenAlignment
+import com.example.data.model.SubScreenKey
+import com.example.ui.components.AlignableSubScreenLayout
 import com.example.ui.components.BookLibrarySheet
 import com.example.ui.components.BookReadingTrendChartCard
 import com.example.ui.components.Chanted16RoundsSection
@@ -41,18 +28,19 @@ import com.example.ui.components.CollapsibleTrendsPanel
 import com.example.ui.components.DailyContextHeader
 import com.example.ui.components.DurationFilterStrip
 import com.example.ui.components.LectureSection
+import com.example.ui.components.LectureTrendChartCard
 import com.example.ui.components.MorningChantingTrendChartCard
 import com.example.ui.components.ReadingSection
-import com.example.ui.components.SpiritualHabitsMatrixCard
 import com.example.ui.components.TimerHelpers
-import com.example.ui.components.TopicKpiTile
+import com.example.ui.theme.chantingAccentColor
+import com.example.ui.theme.lectureAccentColor
 import com.example.ui.viewmodel.DailyTrackerViewModel
 import kotlinx.coroutines.launch
 
-enum class SadhanaSubFilter(val label: String) {
-    CHANTING("Chanting"),
-    READING("Reading"),
-    LECTURES("Lectures")
+enum class SadhanaSubFilter(val label: String, val screenTitle: String) {
+    CHANTING("Chanting", "Chanting"),
+    READING("Reading", "Book Reading"),
+    LECTURES("Lectures", "Prabhupada Lectures")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,7 +52,6 @@ fun SadhanaTabScreen(
     activeSessions: List<ActivitySession>,
     dailySummary: DailySummary?,
     activeSubFilter: SadhanaSubFilter = SadhanaSubFilter.CHANTING,
-    onSelectSubFilter: (SadhanaSubFilter) -> Unit = {},
     onOpenAccountSheet: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -98,12 +85,19 @@ fun SadhanaTabScreen(
 
     val interruptedReadingSession by viewModel.interruptedReadingSession.collectAsStateWithLifecycle()
     val consolidatedReport by viewModel.consolidatedReport.collectAsStateWithLifecycle()
+    val subScreenAlignments by viewModel.subScreenAlignments.collectAsStateWithLifecycle()
+    val subScreenKey = when (activeSubFilter) {
+        SadhanaSubFilter.CHANTING -> SubScreenKey.CHANTING
+        SadhanaSubFilter.READING -> SubScreenKey.READING
+        SadhanaSubFilter.LECTURES -> SubScreenKey.LECTURES
+    }
+    val alignment = subScreenAlignments[subScreenKey] ?: SubScreenAlignment.DEFAULT
+    var isTrendsExpanded by remember(activeSubFilter) { mutableStateOf(false) }
 
     val activeReadingSession = remember(activeSessions) { activeSessions.find { it.activityType == "READING" } }
     val isToday = remember(selectedDateKey) { viewModel.isToday(selectedDateKey) }
     val displayDate = remember(selectedDateKey) { viewModel.formatDisplayDate(selectedDateKey) }
     val scrollState = rememberScrollState()
-    val filterScrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
 
     val scrollToTop: () -> Unit = remember(scrollState) {
@@ -116,20 +110,13 @@ fun SadhanaTabScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(16.dp)
-            .testTag("sadhana_tab_screen"),
-        horizontalAlignment = Alignment.CenterHorizontally
+    AlignableSubScreenLayout(
+        alignment = alignment,
+        isTrendsExpanded = isTrendsExpanded,
+        onCycleAlignment = { viewModel.cycleSubScreenAlignment(subScreenKey) },
+        screenTestTag = "sadhana_tab_screen",
+        scrollState = scrollState
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 680.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
             DailyContextHeader(
                 displayDate = displayDate,
                 isToday = isToday,
@@ -152,29 +139,6 @@ fun SadhanaTabScreen(
                 },
                 showDateSelector = false
             )
-
-            // Focus sub-filter strip: Chanting | Reading | Lectures
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(filterScrollState)
-                    .testTag("sadhana_subfilter_row"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SadhanaSubFilter.entries.forEach { filter ->
-                    val selected = filter == activeSubFilter
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectSubFilter(filter) },
-                        label = { Text(filter.label) },
-                        modifier = Modifier.testTag("sadhana_filter_${filter.name.lowercase()}"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = Color.White
-                        )
-                    )
-                }
-            }
 
             if (activeSubFilter == SadhanaSubFilter.CHANTING) {
                 Chanted16RoundsSection(
@@ -219,6 +183,9 @@ fun SadhanaTabScreen(
                     isCurrentDay = isToday,
                     onTagSessionBook = { sessionId, book -> viewModel.updateSessionBook(sessionId, book) },
                     onAddNewBookAndTag = { sessionId, title -> viewModel.addBookAndTagSession(sessionId, title) },
+                    onUpdateReadingSessionTimes = { sessionId, startMs, endMs ->
+                        viewModel.updateReadingSessionTimes(sessionId, startMs, endMs)
+                    },
                     interruptedReadingSession = interruptedReadingSession,
                     onContinueInterruptedReading = {
                         viewModel.continueInterruptedReadingSession(context)
@@ -256,49 +223,79 @@ fun SadhanaTabScreen(
                 )
             }
 
-            CollapsibleTrendsPanel(
-                title = "Sadhana Momentum & Trends",
-                summaryText = "Chanting ${consolidatedReport.chantedConsistencyPercentage}% • Read ${TimerHelpers.formatMinutes(consolidatedReport.averageReadingMinutes.toLong())}/day • Tap to view analytics",
-                icon = Icons.Default.Insights,
-                accentColor = Color(0xFFEF6C00),
-                testTag = "sadhana_trends_panel",
-                initialExpanded = false
-            ) {
-                DurationFilterStrip(
-                    viewModel = viewModel,
-                    totalDaysCount = consolidatedReport.totalDays
-                )
+            when (activeSubFilter) {
+                SadhanaSubFilter.CHANTING -> {
+                    CollapsibleTrendsPanel(
+                        title = "Momentum & Trends",
+                        summaryText = "Morning: ${consolidatedReport.chantedConsistencyPercentage}% (${consolidatedReport.chanted16RoundsDays}/${consolidatedReport.totalDays}d) • Streak: ${consolidatedReport.currentChantingStreakDays}d",
+                        icon = Icons.Default.Insights,
+                        accentColor = chantingAccentColor(),
+                        testTag = "chanting_trends_panel",
+                        initialExpanded = false,
+                        trend = consolidatedReport.chantingTrend,
+                        upIsPositive = true,
+                        onExpandedChange = { isTrendsExpanded = it }
+                    ) {
+                        DurationFilterStrip(
+                            viewModel = viewModel,
+                            totalDaysCount = consolidatedReport.totalDays
+                        )
 
-                // Period Sadhana KPIs
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TopicKpiTile(
-                        value = "${consolidatedReport.chantedConsistencyPercentage}%",
-                        label = "Morning Chanting",
-                        accentColor = Color(0xFFEF6C00),
-                        modifier = Modifier.weight(1f)
-                    )
-                    TopicKpiTile(
-                        value = TimerHelpers.formatMinutes(consolidatedReport.averageReadingMinutes.toLong()),
-                        label = "Avg Reading / day",
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TopicKpiTile(
-                        value = "${consolidatedReport.consistencyPercentage}%",
-                        label = "Lectures Watched",
-                        accentColor = Color(0xFF2E7D32),
-                        modifier = Modifier.weight(1f)
-                    )
+                        MorningChantingTrendChartCard(
+                            report = consolidatedReport,
+                            embedded = true
+                        )
+                    }
                 }
 
-                MorningChantingTrendChartCard(report = consolidatedReport)
-                BookReadingTrendChartCard(report = consolidatedReport)
-                SpiritualHabitsMatrixCard(report = consolidatedReport)
+                SadhanaSubFilter.READING -> {
+                    CollapsibleTrendsPanel(
+                        title = "Momentum & Trends",
+                        summaryText = "Avg: ${TimerHelpers.formatMinutes(consolidatedReport.averageReadingMinutes.toLong())}/day • Total: ${TimerHelpers.formatMinutes(consolidatedReport.totalReadingMinutes)}",
+                        icon = Icons.Default.Insights,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        testTag = "reading_trends_panel",
+                        initialExpanded = false,
+                        trend = consolidatedReport.readingTrend,
+                        upIsPositive = true,
+                        onExpandedChange = { isTrendsExpanded = it }
+                    ) {
+                        DurationFilterStrip(
+                            viewModel = viewModel,
+                            totalDaysCount = consolidatedReport.totalDays
+                        )
+
+                        BookReadingTrendChartCard(
+                            report = consolidatedReport,
+                            embedded = true
+                        )
+                    }
+                }
+
+                SadhanaSubFilter.LECTURES -> {
+                    CollapsibleTrendsPanel(
+                        title = "Momentum & Trends",
+                        summaryText = "Watched: ${consolidatedReport.consistencyPercentage}% (${consolidatedReport.lectureWatchedDays}/${consolidatedReport.totalDays}d) • Streak: ${consolidatedReport.currentLectureStreakDays}d",
+                        icon = Icons.Default.Insights,
+                        accentColor = lectureAccentColor(),
+                        testTag = "lecture_trends_panel",
+                        initialExpanded = false,
+                        trend = consolidatedReport.lectureTrend,
+                        upIsPositive = true,
+                        onExpandedChange = { isTrendsExpanded = it }
+                    ) {
+                        DurationFilterStrip(
+                            viewModel = viewModel,
+                            totalDaysCount = consolidatedReport.totalDays
+                        )
+
+                        LectureTrendChartCard(
+                            report = consolidatedReport,
+                            embedded = true
+                        )
+                    }
+                }
             }
-        }
     }
 
     if (showBookLibrarySheet) {

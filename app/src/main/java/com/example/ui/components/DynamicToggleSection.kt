@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import com.example.ui.theme.isAppInDarkTheme
+import com.example.ui.theme.lectureAccentColor
 import com.example.ui.theme.sectionCardBorder
 import com.example.ui.theme.sectionCardColors
 import com.example.ui.theme.sectionCardElevation
@@ -110,18 +111,11 @@ fun DynamicToggleSection(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Daily Todo",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (isCurrentDay) "Resets OFF every new day" else "Logged for this date (Editable on Today)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Daily Todo",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -179,21 +173,22 @@ fun DynamicToggleSection(
                         val item = entry.item
                         val isChecked = entry.isCompleted
 
+                        val doneAccent = lectureAccentColor()
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("toggle_card_${item.id}"),
                             shape = RoundedCornerShape(14.dp),
                             border = if (isAppInDarkTheme()) {
-                                if (isChecked) BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.7f))
+                                if (isChecked) BorderStroke(1.dp, doneAccent.copy(alpha = 0.7f))
                                 else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                             } else {
-                                if (isChecked) BorderStroke(1.dp, Color(0xFF2E7D32).copy(alpha = 0.45f))
-                                else BorderStroke(1.dp, Color(0xFFE8DFD8))
+                                if (isChecked) BorderStroke(1.dp, doneAccent.copy(alpha = 0.45f))
+                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             },
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isChecked) {
-                                    Color(0xFF2E7D32).copy(alpha = if (isAppInDarkTheme()) 0.2f else 0.08f)
+                                    doneAccent.copy(alpha = if (isAppInDarkTheme()) 0.2f else 0.08f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isAppInDarkTheme()) 0.35f else 0.5f)
                                 }
@@ -214,7 +209,7 @@ fun DynamicToggleSection(
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = null,
-                                        tint = if (isChecked) Color(0xFF2E7D32) else MaterialTheme.colorScheme.outline,
+                                        tint = if (isChecked) doneAccent else MaterialTheme.colorScheme.outline,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
@@ -245,7 +240,7 @@ fun DynamicToggleSection(
                                             text = if (isChecked) "Completed today" else "Not completed",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontSize = 11.sp,
-                                            color = if (isChecked) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (isChecked) doneAccent else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -258,7 +253,7 @@ fun DynamicToggleSection(
                                         text = if (isChecked) "Yes" else "No",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isChecked) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (isChecked) doneAccent else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Switch(
                                         checked = isChecked,
@@ -269,8 +264,8 @@ fun DynamicToggleSection(
                                         enabled = isCurrentDay,
                                         modifier = Modifier.testTag("dynamic_switch_${item.id}"),
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.White,
-                                            checkedTrackColor = Color(0xFF2E7D32),
+                                            checkedThumbColor = Color(0xFFF7F1E8),
+                                            checkedTrackColor = doneAccent,
                                             uncheckedThumbColor = MaterialTheme.colorScheme.outline,
                                             uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
                                         )

@@ -44,18 +44,23 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.bedtimeAccentColor
+import com.example.ui.theme.chantingAccentColor
+import com.example.ui.theme.napAccentColor
+import com.example.ui.theme.sleepAccentColor
 import com.example.ui.viewmodel.AnalyticsHelper
 import com.example.ui.viewmodel.ConsolidatedReport
 import com.example.ui.viewmodel.DayReportItem
 
 @Composable
 fun SleepDurationTrendChartCard(
-    report: ConsolidatedReport
+    report: ConsolidatedReport,
+    onLogMissedDate: ((String) -> Unit)? = null
 ) {
     val items = report.dailyItems
-    val nightColor = Color(0xFF3F51B5)
-    val napColor = Color(0xFF8C9EFF)
-    val trendLineColor = Color(0xFF00ACC1)
+    val nightColor = sleepAccentColor()
+    val napColor = bedtimeAccentColor().copy(alpha = 0.72f)
+    val trendLineColor = napAccentColor()
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
     val surfaceColor = MaterialTheme.colorScheme.surface
     val highlightBg = nightColor.copy(alpha = 0.10f)
@@ -80,6 +85,7 @@ fun SleepDurationTrendChartCard(
         if (report.averageNapMinutes >= 1.0) {
             append(" (${TimerHelpers.formatMinutes(report.averageNightSleepMinutes.toLong())} night + ${TimerHelpers.formatMinutes(report.averageNapMinutes.toLong())} nap)")
         }
+        append(" • ${report.loggedSleepDays} of ${report.totalDays} days logged")
     }
 
     AnalyticsChartCard(
@@ -103,21 +109,31 @@ fun SleepDurationTrendChartCard(
 
         val selectedItem = selectedIndex?.let { items.getOrNull(it) }
         val bannerText = if (selectedItem != null) {
-            val totalStr = TimerHelpers.formatMinutes(selectedItem.sleepMinutes)
-            val detail = if (selectedItem.napMinutes > 0) {
-                " (Night ${TimerHelpers.formatMinutes(selectedItem.nightSleepMinutes)} + Nap ${TimerHelpers.formatMinutes(selectedItem.napMinutes)})"
+            if (selectedItem.sleepMinutes == 0L) {
+                "${selectedItem.displayLabel} ${selectedItem.shortDateLabel}: No sleep logged"
             } else {
-                ""
+                val totalStr = TimerHelpers.formatMinutes(selectedItem.sleepMinutes)
+                val detail = if (selectedItem.napMinutes > 0) {
+                    " (Night ${TimerHelpers.formatMinutes(selectedItem.nightSleepMinutes)} + Nap ${TimerHelpers.formatMinutes(selectedItem.napMinutes)})"
+                } else {
+                    ""
+                }
+                "${selectedItem.displayLabel} ${selectedItem.shortDateLabel}: $totalStr$detail"
             }
-            "${selectedItem.displayLabel} ${selectedItem.shortDateLabel}: $totalStr$detail"
         } else {
             "Tap any day to inspect night sleep & nap totals"
         }
 
+        val canLogSelectedMissedDay = selectedItem != null && selectedItem.sleepMinutes == 0L && onLogMissedDate != null
         SelectedDayInspectionBanner(
             text = bannerText,
             accentColor = nightColor,
-            isSelected = selectedItem != null
+            isSelected = selectedItem != null,
+            actionLabel = if (canLogSelectedMissedDay) "Log sleep" else null,
+            actionTestTag = if (canLogSelectedMissedDay) "trends_log_missed_sleep_button" else null,
+            onActionClick = if (canLogSelectedMissedDay) {
+                { onLogMissedDate?.invoke(selectedItem!!.dateKey) }
+            } else null
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -228,7 +244,7 @@ fun SleepDurationTrendChartCard(
             }
 
             trendPoints.forEach { pt ->
-                drawCircle(color = Color.White, radius = 4.dp.toPx(), center = pt)
+                drawCircle(color = surfaceColor, radius = 4.dp.toPx(), center = pt)
                 drawCircle(color = trendLineColor, radius = 2.6.dp.toPx(), center = pt)
             }
 
@@ -257,8 +273,8 @@ fun SleepSchedulePatternCard(
     report: ConsolidatedReport
 ) {
     val items = report.dailyItems
-    val wakeColor = Color(0xFFEF6C00)
-    val bedColor = Color(0xFF5E35B1)
+    val wakeColor = chantingAccentColor()
+    val bedColor = bedtimeAccentColor()
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val surfaceColor = MaterialTheme.colorScheme.surface
     val textMeasurer = rememberTextMeasurer()
@@ -497,7 +513,7 @@ private fun ScheduleBandRow(
 
                         pts.forEach { (idx, pt) ->
                             val r = if (selectedIndex == idx) 5.dp.toPx() else 3.5.dp.toPx()
-                            drawCircle(color = Color.White, radius = r + 1.5.dp.toPx(), center = pt)
+                            drawCircle(color = surfaceColor, radius = r + 1.5.dp.toPx(), center = pt)
                             drawCircle(color = lineColor, radius = r, center = pt)
                         }
 

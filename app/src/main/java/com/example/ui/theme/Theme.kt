@@ -1,18 +1,32 @@
 package com.example.ui.theme
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.CardColors
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CardElevation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import com.example.data.model.AppThemeMode
 
 private val DarkColorScheme = darkColorScheme(
     primary = SaffronPrimaryDark,
@@ -54,8 +68,15 @@ private val LightColorScheme = lightColorScheme(
     onSurface = WarmOnSurfaceLight,
     surfaceVariant = WarmSurfaceVariantLight,
     onSurfaceVariant = WarmOnSurfaceVariantLight,
-    outline = Color(0xFFD7CCC8),
-    outlineVariant = Color(0xFFE8DFD8)
+    surfaceDim = WarmSurfaceDimLight,
+    surfaceBright = WarmSurfaceBrightLight,
+    surfaceContainerLowest = WarmSurfaceContainerLowestLight,
+    surfaceContainerLow = WarmSurfaceContainerLowLight,
+    surfaceContainer = WarmSurfaceContainerLight,
+    surfaceContainerHigh = WarmSurfaceContainerHighLight,
+    surfaceContainerHighest = WarmSurfaceContainerHighestLight,
+    outline = Color(0xFF9F917E),
+    outlineVariant = Color(0xFFB5A793)
 )
 
 /**
@@ -67,34 +88,40 @@ fun isAppInDarkTheme(): Boolean {
 }
 
 /**
- * Returns a subtle border in dark mode for card edge definition,
- * and a refined, elegant border in light mode to frame views cleanly without thickness.
+ * Resolves effective darkTheme boolean from user-selected AppThemeMode.
  */
 @Composable
-fun sectionCardBorder(): androidx.compose.foundation.BorderStroke {
+fun resolveDarkTheme(themeMode: AppThemeMode): Boolean {
+    return when (themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+}
+
+/**
+ * Returns a subtle border in dark mode for card edge definition,
+ * and a calm warm stone border in light mode to frame sand cards cleanly.
+ */
+@Composable
+fun sectionCardBorder(): BorderStroke {
     val isDark = isAppInDarkTheme()
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
-    return androidx.compose.runtime.remember(isDark, outlineColor) {
+    return remember(isDark, outlineColor) {
         if (isDark) {
-            androidx.compose.foundation.BorderStroke(
-                1.dp,
-                outlineColor.copy(alpha = 0.6f)
-            )
+            BorderStroke(1.dp, outlineColor.copy(alpha = 0.6f))
         } else {
-            androidx.compose.foundation.BorderStroke(
-                1.dp,
-                Color(0xFFE2D7CE)
-            )
+            BorderStroke(1.dp, Color(0xFFB3A490))
         }
     }
 }
 
 /**
- * In light mode, 0.dp elevation eliminates the dark ambient shadow outline that looks like a thick border.
+ * In light mode, 0.dp elevation avoids harsh drop shadows over parchment.
  * In dark mode, 1.dp elevation provides subtle surface depth.
  */
 @Composable
-fun sectionCardElevation(): androidx.compose.material3.CardElevation {
+fun sectionCardElevation(): CardElevation {
     return if (isAppInDarkTheme()) {
         CardDefaults.cardElevation(defaultElevation = 1.dp)
     } else {
@@ -103,11 +130,11 @@ fun sectionCardElevation(): androidx.compose.material3.CardElevation {
 }
 
 /**
- * In light mode, provides crisp surface background against the warm cream screen background.
+ * In light mode, provides muted warm sand surface against the soft parchment background.
  * In dark mode, provides semi-transparent surfaceVariant.
  */
 @Composable
-fun sectionCardColors(): androidx.compose.material3.CardColors {
+fun sectionCardColors(): CardColors {
     val isDark = isAppInDarkTheme()
     val containerColor = if (isDark) {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
@@ -118,11 +145,119 @@ fun sectionCardColors(): androidx.compose.material3.CardColors {
 }
 
 @Composable
+fun sleepAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFF9FA8DA) else Color(0xFF39488C)
+
+@Composable
+fun napAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFF4DD0E1) else Color(0xFF1D6B78)
+
+@Composable
+fun bedtimeAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFFB39DDB) else Color(0xFF513885)
+
+@Composable
+fun chantingAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFFFFB74D) else Color(0xFF9E5016)
+
+@Composable
+fun lectureAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFF81C784) else Color(0xFF285F38)
+
+@Composable
+fun dailyTodoAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFF4DB6AC) else Color(0xFF1F615A)
+
+@Composable
+fun mayaAlertAccentColor(): Color = if (isAppInDarkTheme()) Color(0xFFE57373) else Color(0xFFA13232)
+
+@Composable
+fun mayaAlertBannerBackground(): Color = if (isAppInDarkTheme()) {
+    Color(0xFFD32F2F).copy(alpha = 0.16f)
+} else {
+    Color(0xFFCEB3AC)
+}
+
+@Composable
+fun homeClockDigitColor(): Color = if (isAppInDarkTheme()) Color(0xFF1EE63B) else Color(0xFF07661A)
+
+data class NotesChipPalette(
+    val background: Color,
+    val border: Color,
+    val content: Color
+)
+
+@Composable
+fun notesChipPalette(): NotesChipPalette = if (isAppInDarkTheme()) {
+    NotesChipPalette(
+        background = Color(0xFF352E1D),
+        border = Color(0xFF9E8238).copy(alpha = 0.45f),
+        content = Color(0xFFE6D19A)
+    )
+} else {
+    NotesChipPalette(
+        background = Color(0xFFD1C59F),
+        border = Color(0xFF9E8748).copy(alpha = 0.50f),
+        content = Color(0xFF4A380C)
+    )
+}
+
+fun resolveDarkThemeNonComposable(context: Context, themeMode: AppThemeMode): Boolean {
+    return when (themeMode) {
+        AppThemeMode.SYSTEM -> {
+            val nightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            nightMask == Configuration.UI_MODE_NIGHT_YES
+        }
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+}
+
+private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.findComponentActivity()
+    else -> null
+}
+
+/**
+ * Configures transparent edge-to-edge system bars without Android's default white 3-button scrim,
+ * keeping navigation bar colors and icon contrast aligned with the active in-app theme.
+ */
+fun applyEdgeToEdgeTheme(activity: ComponentActivity, darkTheme: Boolean) {
+    val transparent = android.graphics.Color.TRANSPARENT
+    val legacyDarkScrim = android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B)
+    val barStyle = if (darkTheme) {
+        SystemBarStyle.dark(transparent)
+    } else {
+        SystemBarStyle.light(transparent, legacyDarkScrim)
+    }
+    activity.enableEdgeToEdge(
+        statusBarStyle = barStyle,
+        navigationBarStyle = barStyle
+    )
+    val window = activity.window
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.isNavigationBarContrastEnforced = false
+        window.isStatusBarContrastEnforced = false
+    }
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.isAppearanceLightNavigationBars = !darkTheme
+    controller.isAppearanceLightStatusBars = !darkTheme
+}
+
+@Composable
 fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false, // Use our intentional spiritual palette by default
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    darkTheme: Boolean = resolveDarkTheme(themeMode),
+    dynamicColor: Boolean = false, // Use our intentional low-glare warm parchment / espresso palette
+    systemBarsDark: Boolean = darkTheme,
     content: @Composable () -> Unit,
 ) {
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        DisposableEffect(view, systemBarsDark) {
+            val activity = view.context.findComponentActivity()
+            if (activity != null) {
+                applyEdgeToEdgeTheme(activity = activity, darkTheme = systemBarsDark)
+            }
+            onDispose {}
+        }
+    }
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current

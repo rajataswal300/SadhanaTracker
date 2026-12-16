@@ -15,6 +15,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ui.screens.NapAlarmActivity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class PendingSadhanaItem(
     val id: Long,
@@ -38,11 +42,14 @@ object NotificationHelper {
     const val CHANNEL_SLEEP_ID = "sadhana_sleep_reminders"
     const val CHANNEL_SADHANA_ID = "sadhana_daily_reminders"
     const val CHANNEL_CALL_ID = "sadhana_call_awareness"
+    const val CHANNEL_NAP_ALARM_ID = "sadhana_nap_alarm"
 
     const val NOTIFICATION_ID_BEDTIME = 1001
     const val NOTIFICATION_ID_MISSED_SLEEP = 1002
     const val NOTIFICATION_ID_SADHANA = 1003
     const val NOTIFICATION_ID_CALL_PAUSE = 1004
+    const val NOTIFICATION_ID_NAP_ALARM = 1005
+    const val NOTIFICATION_ID_STALE_NAP = 1006
 
     fun createNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -75,7 +82,17 @@ object NotificationHelper {
                 enableVibration(true)
             }
 
-            manager.createNotificationChannels(listOf(sleepChannel, sadhanaChannel, callChannel))
+            val napAlarmChannel = NotificationChannel(
+                CHANNEL_NAP_ALARM_ID,
+                "Nap Timer Alarms",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Rings when a timed daytime nap completes with Wake Up, Snooze, and Stop Alarm actions"
+                setSound(null, null)
+                enableVibration(true)
+            }
+
+            manager.createNotificationChannels(listOf(sleepChannel, sadhanaChannel, callChannel, napAlarmChannel))
         }
     }
 
@@ -116,6 +133,34 @@ object NotificationHelper {
         if (!areSystemNotificationsEnabled(context)) return false
         if (channelId != null && isChannelDisabled(context, channelId)) return false
         return true
+    }
+
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return true
+        return try {
+            manager.canUseFullScreenIntent()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun openFullScreenIntentSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            openNotificationSettings(context, CHANNEL_NAP_ALARM_ID)
+        }
     }
 
     fun openNotificationSettings(context: Context, channelId: String? = null) {
@@ -485,6 +530,216 @@ object NotificationHelper {
             NotificationPostResult.PERMISSION_REQUIRED
         } catch (e: Exception) {
             Log.e(TAG, "Error posting call interruption notification", e)
+            NotificationPostResult.FAILED
+        }
+    }
+
+    fun buildNapAlarmForegroundNotification(
+        context: Context,
+        sessionId: Long
+    ): android.app.Notification {
+        createNotificationChannels(context)
+
+        val alarmActivityIntent = Intent(context, NapAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(NapAlarmActivity.EXTRA_SESSION_ID, sessionId)
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            context,
+            400,
+            alarmActivityIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val wakeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_NAP_WAKE_UP
+            putExtra(NotificationActionReceiver.EXTRA_ITEM_ID, sessionId)
+        }
+        val wakePendingIntent = PendingIntent.getBroadcast(
+            context,
+            401,
+            wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val snoozeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_NAP_SNOOZE_10M
+            putExtra(NotificationActionReceiver.EXTRA_ITEM_ID, sessionId)
+        }
+        val snoozePendingIntent = PendingIntent.getBroadcast(
+            context,
+            402,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopAlarmIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_NAP_STOP_ALARM_KEEP_SLEEPING
+            putExtra(NotificationActionReceiver.EXTRA_ITEM_ID, sessionId)
+        }
+        val stopAlarmPendingIntent = PendingIntent.getBroadcast(
+            context,
+            403,
+            stopAlarmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(context, CHANNEL_NAP_ALARM_ID)
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
+            .setContentTitle("Nap Timer Complete — Alarm Ringing")
+            .setContentText("Tap Wake Up, Snooze 10m, Stop Alarm, or press Volume Up/Down to quiet.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "Your timed daytime nap has finished. Choose Wake Up to save the nap, Snooze 10m to re-ring, or Stop Alarm to sleep more while keeping the nap timer running."
+                )
+            )
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(fullScreenPendingIntent)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .addAction(R.drawable.ic_notification_sadhana, "Wake Up", wakePendingIntent)
+            .addAction(R.drawable.ic_notification_sadhana, "Snooze 10m", snoozePendingIntent)
+            .addAction(R.drawable.ic_notification_sadhana, "Stop Alarm", stopAlarmPendingIntent)
+            .build()
+    }
+
+    fun showNapAlarmFallbackNotification(context: Context, sessionId: Long): NotificationPostResult {
+        preflightCheck(context, CHANNEL_NAP_ALARM_ID)?.let { return it }
+        return try {
+            NotificationManagerCompat.from(context)
+                .notify(NOTIFICATION_ID_NAP_ALARM, buildNapAlarmForegroundNotification(context, sessionId))
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException posting nap alarm fallback notification", e)
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
+            Log.e(TAG, "Error posting nap alarm fallback notification", e)
+            NotificationPostResult.FAILED
+        }
+    }
+
+    fun showNapSnoozedNotification(
+        context: Context,
+        sessionId: Long,
+        nextTriggerAtMillis: Long
+    ): NotificationPostResult {
+        preflightCheck(context, CHANNEL_SLEEP_ID)?.let { return it }
+        val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(nextTriggerAtMillis))
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_SLEEP_TAB, true)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            404,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val wakeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_NAP_WAKE_UP
+            putExtra(NotificationActionReceiver.EXTRA_ITEM_ID, sessionId)
+        }
+        val wakePendingIntent = PendingIntent.getBroadcast(
+            context,
+            405,
+            wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopAlarmIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_NAP_STOP_ALARM_KEEP_SLEEPING
+            putExtra(NotificationActionReceiver.EXTRA_ITEM_ID, sessionId)
+        }
+        val stopAlarmPendingIntent = PendingIntent.getBroadcast(
+            context,
+            406,
+            stopAlarmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_SLEEP_ID)
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
+            .setContentTitle("Nap Alarm Snoozed (10 min)")
+            .setContentText("Alarm will ring again at $timeStr • Nap timer still running.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(R.drawable.ic_notification_sadhana, "Wake Up", wakePendingIntent)
+            .addAction(R.drawable.ic_notification_sadhana, "Stop Alarm", stopAlarmPendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_NAP_ALARM, notification)
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
+            NotificationPostResult.FAILED
+        }
+    }
+
+    fun showStaleNapMissingEndNotification(
+        context: Context,
+        sessionId: Long,
+        startTimeMillis: Long,
+        elapsedMinutes: Long
+    ): NotificationPostResult {
+        preflightCheck(context, CHANNEL_SLEEP_ID)?.let { return it }
+        val startStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(startTimeMillis))
+        val hours = elapsedMinutes / 60
+        val mins = elapsedMinutes % 60
+        val elapsedStr = if (hours > 0) "${hours}h ${mins}m" else "${mins}m"
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_SLEEP_TAB, true)
+            putExtra(MainActivity.EXTRA_EDIT_STALE_NAP_SESSION_ID, sessionId)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_STALE_NAP,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val wakeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_NAP_WAKE_UP
+            putExtra(NotificationActionReceiver.EXTRA_ITEM_ID, sessionId)
+        }
+        val wakePendingIntent = PendingIntent.getBroadcast(
+            context,
+            407,
+            wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_SLEEP_ID)
+            .setSmallIcon(R.drawable.ic_notification_sadhana)
+            .setContentTitle("Nap End Time Missing ($elapsedStr elapsed)")
+            .setContentText("Nap started at $startStr is still running. Tap to enter end time manually.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "Your daytime nap started at $startStr ($elapsedStr ago) has no end time recorded. Tap to enter your nap end time manually or tap Wake Up Now."
+                )
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(R.drawable.ic_notification_sadhana, "Enter End Time", openPendingIntent)
+            .addAction(R.drawable.ic_notification_sadhana, "Wake Up Now", wakePendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_STALE_NAP, notification)
+            NotificationPostResult.SENT
+        } catch (e: SecurityException) {
+            NotificationPostResult.PERMISSION_REQUIRED
+        } catch (e: Exception) {
             NotificationPostResult.FAILED
         }
     }

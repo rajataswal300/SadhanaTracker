@@ -9,6 +9,7 @@ import android.util.Log
 import android.widget.Toast
 import com.example.data.db.AppDatabase
 import com.example.data.firestore.FirestoreSyncRepository
+import com.example.data.firestore.SummaryField
 import com.example.data.model.ActivitySession
 import com.example.data.model.DailyChecklistCompletion
 import com.example.data.model.DailySummary
@@ -29,6 +30,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_WAKE_UP_NOW = "com.example.sadhana.ACTION_WAKE_UP_NOW"
         const val ACTION_RESUME_INTERRUPTED_SESSION = "com.example.sadhana.ACTION_RESUME_INTERRUPTED_SESSION"
         const val ACTION_DISMISS_NOTIFICATION = "com.example.sadhana.ACTION_DISMISS_NOTIFICATION"
+        const val ACTION_NAP_WAKE_UP = "com.example.sadhana.ACTION_NAP_WAKE_UP"
+        const val ACTION_NAP_SNOOZE_10M = "com.example.sadhana.ACTION_NAP_SNOOZE_10M"
+        const val ACTION_NAP_STOP_ALARM_KEEP_SLEEPING = "com.example.sadhana.ACTION_NAP_STOP_ALARM_KEEP_SLEEPING"
 
         const val EXTRA_ITEM_ID = "extra_item_id"
         const val EXTRA_ITEM_TITLE = "extra_item_title"
@@ -79,10 +83,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         val existing = db.activityDao().getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
                         val updated = existing.copy(
                             prabhupadaLectureWatched = true,
-                            updatedAtMillis = now
+                            updatedAtMillis = now,
+                            prabhupadaLectureWatchedUpdatedAtMillis = now
                         )
                         db.activityDao().upsertDailySummary(updated)
-                        firestoreSync.syncSummaryToCloud(updated)
+                        firestoreSync.syncSummaryToCloud(updated, fields = setOf(SummaryField.LECTURE))
 
                         showMainThreadToast(context, "Marked Prabhupada lecture as watched!")
                         NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_SADHANA)
@@ -93,10 +98,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         val existing = db.activityDao().getDailySummaryOnce(dateKey) ?: DailySummary(dateKey = dateKey)
                         val updated = existing.copy(
                             chanted16Rounds = true,
-                            updatedAtMillis = now
+                            updatedAtMillis = now,
+                            chanted16RoundsUpdatedAtMillis = now
                         )
                         db.activityDao().upsertDailySummary(updated)
-                        firestoreSync.syncSummaryToCloud(updated)
+                        firestoreSync.syncSummaryToCloud(updated, fields = setOf(SummaryField.CHANTED))
 
                         showMainThreadToast(context, "Marked morning chanting completed!")
                         NotificationHelper.cancelNotification(context, NotificationHelper.NOTIFICATION_ID_SADHANA)
@@ -183,6 +189,32 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         prefs.clearInterruptedSession()
                         val notifId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, NotificationHelper.NOTIFICATION_ID_CALL_PAUSE)
                         NotificationHelper.cancelNotification(context, notifId)
+                    }
+
+                    ACTION_NAP_WAKE_UP -> {
+                        val sessionId = intent.getLongExtra(EXTRA_ITEM_ID, -1L).takeIf { it > 0L }
+                        NapAlarmController.wakeUpAndStopNap(context, sessionIdOverride = sessionId, endTimeMillis = now)
+                        showMainThreadToast(context, "Woke up! Daytime nap recorded.")
+                    }
+
+                    ACTION_NAP_SNOOZE_10M -> {
+                        val sessionId = intent.getLongExtra(EXTRA_ITEM_ID, -1L).takeIf { it > 0L }
+                        NapAlarmController.snoozeNapAlarm(
+                            context = context,
+                            sessionIdOverride = sessionId,
+                            snoozeMinutes = AwarenessPreferences.DEFAULT_NAP_SNOOZE_MINUTES,
+                            nowMillis = now
+                        )
+                        showMainThreadToast(context, "Nap alarm snoozed — ringing again in 10 minutes")
+                    }
+
+                    ACTION_NAP_STOP_ALARM_KEEP_SLEEPING -> {
+                        val sessionId = intent.getLongExtra(EXTRA_ITEM_ID, -1L).takeIf { it > 0L }
+                        NapAlarmController.stopAlarmKeepSleeping(
+                            context = context,
+                            sessionIdOverride = sessionId
+                        )
+                        showMainThreadToast(context, "Alarm stopped — nap timer still running")
                     }
                 }
             } catch (e: Exception) {

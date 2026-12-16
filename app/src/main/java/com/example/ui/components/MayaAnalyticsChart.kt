@@ -43,7 +43,8 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MayaAttackTrendChartCard(
-    report: ConsolidatedReport
+    report: ConsolidatedReport,
+    onExpandedChange: ((Boolean) -> Unit)? = null
 ) {
     val items = report.dailyItems
     val insights = report.mayaInsights
@@ -95,7 +96,8 @@ fun MayaAttackTrendChartCard(
         accentColor = if (insights.daysSinceLastAttack == 0) mayaRed else shieldGreen,
         trend = report.mayaTrend,
         upIsPositive = true,
-        testTag = "maya_attack_chart_card"
+        testTag = "maya_attack_chart_card",
+        onExpandedChange = onExpandedChange
     ) {
         // Key Recency & Streak KPIs
         Row(

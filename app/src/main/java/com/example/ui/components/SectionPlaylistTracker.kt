@@ -450,7 +450,7 @@ fun SectionPlaylistTracker(
                         .testTag("watch_${tagPrefix}_video_button"),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = activeSourceColor,
-                        contentColor = Color.White
+                        contentColor = Color(0xFFF7F1E8)
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -458,20 +458,20 @@ fun SectionPlaylistTracker(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = Color.White
+                            color = Color(0xFFF7F1E8)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Opening Video #$currentVideoIndex...",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
-                            color = Color.White
+                            color = Color(0xFFF7F1E8)
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = Color(0xFFF7F1E8),
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -479,7 +479,7 @@ fun SectionPlaylistTracker(
                             text = "Watch Video #$currentVideoIndex on ${if (activeSource == PlaylistSource.GOOGLE_DRIVE) "Google Drive" else "YouTube"}",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
-                            color = Color.White
+                            color = Color(0xFFF7F1E8)
                         )
                     }
                 }
