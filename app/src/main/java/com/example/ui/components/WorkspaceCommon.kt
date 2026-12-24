@@ -629,6 +629,7 @@ fun GlowingDotButton(
 
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(32.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)
@@ -671,6 +672,8 @@ fun AlignableSubScreenLayout(
     onCycleAlignment: () -> Unit,
     screenTestTag: String,
     dotTestTag: String = "subscreen_alignment_glow_dot",
+    priorityDotTestTag: String = "subscreen_priority_glow_dot",
+    onTriggerPriorityAction: (() -> Unit)? = null,
     scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -726,12 +729,13 @@ fun AlignableSubScreenLayout(
         }
 
         if (!isTrendsExpanded) {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp, bottom = 10.dp)
                     .testTag("${screenTestTag}_alignment_footer"),
-                contentAlignment = Alignment.Center
+                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 GlowingDotButton(
                     dotColor = Color(0xFF2A8A80),
@@ -739,6 +743,14 @@ fun AlignableSubScreenLayout(
                     testTag = dotTestTag,
                     onClick = onCycleAlignment
                 )
+                if (onTriggerPriorityAction != null) {
+                    GlowingDotButton(
+                        dotColor = Color(0xFFD9534F),
+                        contentDesc = "Open next priority activity",
+                        testTag = priorityDotTestTag,
+                        onClick = onTriggerPriorityAction
+                    )
+                }
             }
         }
     }

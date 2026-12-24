@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -105,7 +106,9 @@ fun ReadingSection(
     onUpdateReadingSessionTimes: ((sessionId: Long, startMs: Long, endMs: Long?) -> Unit)? = null,
     interruptedReadingSession: InterruptedSession? = null,
     onContinueInterruptedReading: () -> Unit = {},
-    onDismissInterruptedReading: () -> Unit = {}
+    onDismissInterruptedReading: () -> Unit = {},
+    showRedimButton: Boolean = false,
+    onRedimScreen: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val awarenessPrefs = remember { AwarenessPreferences(context) }
@@ -602,6 +605,33 @@ fun ReadingSection(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
+
+                if (showRedimButton) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.buttonClick()
+                            onRedimScreen()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .height(48.dp)
+                            .testTag("reading_redim_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BrightnessLow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Dim Screen",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
                     }
                 }
 

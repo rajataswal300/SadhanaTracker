@@ -74,7 +74,8 @@ fun SleepTabScreen(
     onOpenRetroactiveNap: ((String) -> Unit)? = null,
     onOpenAccountSheet: (() -> Unit)? = null,
     initialEditNapSessionId: Long? = null,
-    onConsumeInitialEditNapSession: (() -> Unit)? = null
+    onConsumeInitialEditNapSession: (() -> Unit)? = null,
+    onTriggerPriorityAction: (() -> Unit)? = null
 ) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val isNightSleepWindow by viewModel.isNightSleepWindow.collectAsStateWithLifecycle()
@@ -125,6 +126,7 @@ fun SleepTabScreen(
         isTrendsExpanded = isTrendsExpanded,
         onCycleAlignment = { viewModel.cycleSubScreenAlignment(SubScreenKey.SLEEP) },
         screenTestTag = "sleep_tab_screen",
+        onTriggerPriorityAction = onTriggerPriorityAction,
         scrollState = scrollState
     ) {
             DailyContextHeader(

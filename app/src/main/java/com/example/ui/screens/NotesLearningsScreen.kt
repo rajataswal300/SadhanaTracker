@@ -65,7 +65,8 @@ fun NotesLearningsScreen(
     selectedDateKey: String,
     activeSessions: List<ActivitySession>,
     dailySummary: DailySummary?,
-    onOpenAccountSheet: (() -> Unit)? = null
+    onOpenAccountSheet: (() -> Unit)? = null,
+    onTriggerPriorityAction: (() -> Unit)? = null
 ) {
     var showLearningsHistory by remember { mutableStateOf(false) }
     var isArchiveExpanded by remember { mutableStateOf(false) }
@@ -99,6 +100,7 @@ fun NotesLearningsScreen(
             isTrendsExpanded = false,
             onCycleAlignment = { viewModel.cycleSubScreenAlignment(SubScreenKey.NOTES) },
             screenTestTag = "notes_learnings_screen",
+            onTriggerPriorityAction = onTriggerPriorityAction,
             scrollState = scrollState
         ) {
             DailyContextHeader(

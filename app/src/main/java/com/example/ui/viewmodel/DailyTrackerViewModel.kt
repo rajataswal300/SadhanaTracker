@@ -24,7 +24,12 @@ import com.example.data.model.ConsolidatedShareField
 import com.example.data.model.DailyChecklistCompletion
 import com.example.data.model.DailyShareField
 import com.example.data.model.DailySummary
+import com.example.data.model.ActivityPriorityOrder
 import com.example.data.model.HomeClockSettings
+import com.example.data.model.PriorityExcludedItems
+import com.example.data.model.PriorityItemKey
+import com.example.data.model.PrioritySkipRule
+import com.example.data.model.PrioritySkipRules
 import com.example.data.model.QuickPulsePosition
 import com.example.data.model.SectionType
 import com.example.data.model.SubScreenAlignment
@@ -64,6 +69,19 @@ enum class PeriodFilter(val label: String, val shortLabel: String) {
     CUSTOM("Custom", "Custom")
 }
 
+sealed class PriorityChoiceOption {
+    data object Chanting : PriorityChoiceOption()
+    data class Reading(
+        val todayReadingMinutes: Long,
+        val targetReadingMinutes: Long
+    ) : PriorityChoiceOption()
+    data object Lecture : PriorityChoiceOption()
+    data class TodoItem(
+        val itemId: Long,
+        val title: String
+    ) : PriorityChoiceOption()
+}
+
 sealed class QuickPulsePriorityAction {
     data object OpenChanting : QuickPulsePriorityAction()
     data object OpenReading : QuickPulsePriorityAction()
@@ -72,9 +90,19 @@ sealed class QuickPulsePriorityAction {
         val todayReadingMinutes: Long,
         val targetReadingMinutes: Long
     ) : QuickPulsePriorityAction()
+    data class ChoosePriorityOptions(
+        val options: List<PriorityChoiceOption>
+    ) : QuickPulsePriorityAction()
     data object OpenDailyTodo : QuickPulsePriorityAction()
+    data object OnlyCurrentRemaining : QuickPulsePriorityAction()
     data object AllCompleted : QuickPulsePriorityAction()
 }
+
+data class QuickPulsePriorityResolution(
+    val action: QuickPulsePriorityAction,
+    val visitedScreens: Set<SubScreenKey>,
+    val highlightedTodoItemId: Long? = null
+)
 
 data class DayReportItem(
     val dateKey: String,
@@ -381,6 +409,139 @@ class DailyTrackerViewModel(
         val defaults = HomeClockSettings()
         _homeClockSettings.value = defaults
         layoutPreferences?.saveHomeClockSettings(defaults)
+    }
+
+    private val _isHomeMoonPhaseEnabled = MutableStateFlow(
+        layoutPreferences?.isHomeMoonPhaseEnabled() ?: true
+    )
+    val isHomeMoonPhaseEnabled: StateFlow<Boolean> = _isHomeMoonPhaseEnabled.asStateFlow()
+
+    fun setHomeMoonPhaseEnabled(enabled: Boolean) {
+        _isHomeMoonPhaseEnabled.value = enabled
+        layoutPreferences?.saveHomeMoonPhaseEnabled(enabled)
+    }
+
+    fun toggleHomeMoonPhaseEnabled() {
+        setHomeMoonPhaseEnabled(!_isHomeMoonPhaseEnabled.value)
+    }
+
+    private val _readingDimBrightness = MutableStateFlow(
+        layoutPreferences?.getReadingDimBrightness() ?: LayoutPreferences.DEFAULT_READING_DIM_BRIGHTNESS
+    )
+    val readingDimBrightness: StateFlow<Float> = _readingDimBrightness.asStateFlow()
+
+    fun setReadingDimBrightness(brightness: Float) {
+        val clamped = brightness.coerceIn(
+            LayoutPreferences.MIN_READING_DIM_BRIGHTNESS,
+            LayoutPreferences.MAX_READING_DIM_BRIGHTNESS
+        )
+        val rounded = kotlin.math.round(clamped * 100f) / 100f
+        _readingDimBrightness.value = rounded
+        layoutPreferences?.saveReadingDimBrightness(rounded)
+    }
+
+    private val _rawPriorityTiers = MutableStateFlow<List<List<PriorityItemKey>>?>(
+        layoutPreferences?.getActivityPriorityTiers()
+    )
+
+    private val _rawExcludedPriorityItems = MutableStateFlow<Set<PriorityItemKey>>(
+        layoutPreferences?.getExcludedPriorityItems() ?: emptySet()
+    )
+
+    private fun currentNormalizedExcludedPriorityItems(
+        activeTodoIds: List<Long> = allChecklistItems.value.map { it.id }
+    ): Set<PriorityItemKey> {
+        return PriorityExcludedItems.normalize(_rawExcludedPriorityItems.value, activeTodoIds)
+    }
+
+    private fun currentNormalizedPriorityTiers(
+        activeTodoIds: List<Long> = allChecklistItems.value.map { it.id },
+        excludedItems: Set<PriorityItemKey> = currentNormalizedExcludedPriorityItems(activeTodoIds)
+    ): List<List<PriorityItemKey>> {
+        val base = _rawPriorityTiers.value ?: ActivityPriorityOrder.defaultTiers(activeTodoIds)
+        return ActivityPriorityOrder.normalizeTiers(base, activeTodoIds, excludedItems)
+    }
+
+    private fun savePriorityTiers(tiers: List<List<PriorityItemKey>>) {
+        val activeIds = allChecklistItems.value.map { it.id }
+        val excluded = currentNormalizedExcludedPriorityItems(activeIds)
+        val normalized = ActivityPriorityOrder.normalizeTiers(tiers, activeIds, excluded)
+        _rawPriorityTiers.value = normalized
+        layoutPreferences?.saveActivityPriorityTiers(normalized)
+    }
+
+    fun movePriorityItemUp(key: PriorityItemKey) {
+        savePriorityTiers(ActivityPriorityOrder.moveItemUp(currentNormalizedPriorityTiers(), key))
+    }
+
+    fun movePriorityItemDown(key: PriorityItemKey) {
+        savePriorityTiers(ActivityPriorityOrder.moveItemDown(currentNormalizedPriorityTiers(), key))
+    }
+
+    fun togglePriorityTieWithAbove(key: PriorityItemKey) {
+        savePriorityTiers(ActivityPriorityOrder.toggleTieWithAbove(currentNormalizedPriorityTiers(), key))
+    }
+
+    private val _rawPrioritySkipRules = MutableStateFlow<Map<PriorityItemKey, PrioritySkipRule>?>(
+        layoutPreferences?.getPrioritySkipRules()
+    )
+
+    private fun currentNormalizedPrioritySkipRules(
+        activeTodoIds: List<Long> = allChecklistItems.value.map { it.id }
+    ): Map<PriorityItemKey, PrioritySkipRule> {
+        return PrioritySkipRules.normalize(_rawPrioritySkipRules.value, activeTodoIds)
+    }
+
+    fun updatePrioritySkipRule(key: PriorityItemKey, rule: PrioritySkipRule) {
+        val activeIds = allChecklistItems.value.map { it.id }
+        val updated = currentNormalizedPrioritySkipRules(activeIds).toMutableMap()
+        updated[key] = rule.copy(cutoffMinutesOfDay = rule.clampedMinutesOfDay)
+        val normalized = PrioritySkipRules.normalize(updated, activeIds)
+        _rawPrioritySkipRules.value = normalized
+        layoutPreferences?.savePrioritySkipRules(normalized)
+    }
+
+    fun setPriorityItemIncluded(key: PriorityItemKey, included: Boolean) {
+        val activeIds = allChecklistItems.value.map { it.id }
+        val currentExcluded = currentNormalizedExcludedPriorityItems(activeIds)
+        val updatedExcluded = if (included) currentExcluded - key else currentExcluded + key
+        val normalizedExcluded = PriorityExcludedItems.normalize(updatedExcluded, activeIds)
+        _rawExcludedPriorityItems.value = normalizedExcluded
+        layoutPreferences?.saveExcludedPriorityItems(normalizedExcluded)
+
+        val currentBase = _rawPriorityTiers.value ?: ActivityPriorityOrder.defaultTiers(activeIds)
+        val updatedTiers = if (included && currentBase.flatten().none { it == key }) {
+            currentBase + listOf(listOf(key))
+        } else {
+            currentBase
+        }
+        val normalizedTiers = ActivityPriorityOrder.normalizeTiers(updatedTiers, activeIds, normalizedExcluded)
+        _rawPriorityTiers.value = normalizedTiers
+        layoutPreferences?.saveActivityPriorityTiers(normalizedTiers)
+    }
+
+    fun updatePriorityItemSettings(
+        key: PriorityItemKey,
+        includedInPriority: Boolean,
+        skipRule: PrioritySkipRule
+    ) {
+        setPriorityItemIncluded(key, includedInPriority)
+        if (includedInPriority) {
+            updatePrioritySkipRule(key, skipRule)
+        }
+    }
+
+    fun restorePriorityItem(key: PriorityItemKey) {
+        setPriorityItemIncluded(key, included = true)
+    }
+
+    fun resetActivityPriorityTiers() {
+        _rawPriorityTiers.value = null
+        _rawPrioritySkipRules.value = null
+        _rawExcludedPriorityItems.value = emptySet()
+        layoutPreferences?.clearActivityPriorityTiers()
+        layoutPreferences?.clearPrioritySkipRules()
+        layoutPreferences?.clearExcludedPriorityItems()
     }
 
     private val _dismissedMissedSleepDates = MutableStateFlow(
@@ -1129,6 +1290,43 @@ class DailyTrackerViewModel(
     // Checklist streams
     val allChecklistItems: StateFlow<List<ChecklistItem>> = repository.observeChecklistItems()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val excludedPriorityItems: StateFlow<Set<PriorityItemKey>> = combine(
+        _rawExcludedPriorityItems,
+        allChecklistItems
+    ) { rawExcluded, items ->
+        PriorityExcludedItems.normalize(rawExcluded, items.map { it.id })
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptySet()
+    )
+
+    val activityPriorityTiers: StateFlow<List<List<PriorityItemKey>>> = combine(
+        _rawPriorityTiers,
+        _rawExcludedPriorityItems,
+        allChecklistItems
+    ) { raw, rawExcluded, items ->
+        val activeIds = items.map { it.id }
+        val excluded = PriorityExcludedItems.normalize(rawExcluded, activeIds)
+        val base = raw ?: ActivityPriorityOrder.defaultTiers(activeIds)
+        ActivityPriorityOrder.normalizeTiers(base, activeIds, excluded)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ActivityPriorityOrder.defaultTiers(emptyList())
+    )
+
+    val prioritySkipRules: StateFlow<Map<PriorityItemKey, PrioritySkipRule>> = combine(
+        _rawPrioritySkipRules,
+        allChecklistItems
+    ) { raw, items ->
+        PrioritySkipRules.normalize(raw, items.map { it.id })
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        PrioritySkipRules.defaultRules()
+    )
 
     val currentDayChecklistCompletions: StateFlow<List<DailyChecklistCompletion>> = _selectedDateKey
         .flatMapLatest { dateKey -> repository.observeChecklistCompletionsForDate(dateKey) }
@@ -2161,9 +2359,41 @@ class DailyTrackerViewModel(
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal var priorityClockMillisProvider: () -> Long = { System.currentTimeMillis() }
+
+    fun resolveTopPendingTodoItemId(
+        checklistToday: List<ChecklistEntry> = currentDayChecklistEntries.value,
+        nowMillis: Long = priorityClockMillisProvider()
+    ): Long? {
+        val activeIds = checklistToday.map { it.item.id }
+        val excluded = currentNormalizedExcludedPriorityItems(activeIds)
+        val tiers = currentNormalizedPriorityTiers(activeIds, excluded)
+        val skipRules = currentNormalizedPrioritySkipRules(activeIds)
+        return resolveTopPendingTodoIdFromData(
+            checklistToday = checklistToday,
+            priorityTiers = tiers,
+            skipRules = skipRules,
+            nowMillis = nowMillis,
+            excludedItems = excluded
+        )
+    }
+
     fun resolveQuickPulsePriorityAction(
-        nowMillis: Long = System.currentTimeMillis()
-    ): QuickPulsePriorityAction {
+        nowMillis: Long = priorityClockMillisProvider(),
+        currentScreen: SubScreenKey? = null,
+        visitedScreens: Set<SubScreenKey> = emptySet()
+    ): QuickPulsePriorityAction = resolveQuickPulsePriorityStep(
+        nowMillis = nowMillis,
+        currentScreen = currentScreen,
+        visitedScreens = visitedScreens
+    ).action
+
+    fun resolveQuickPulsePriorityStep(
+        nowMillis: Long = priorityClockMillisProvider(),
+        currentScreen: SubScreenKey? = null,
+        visitedScreens: Set<SubScreenKey> = emptySet()
+    ): QuickPulsePriorityResolution {
         val todayKey = AnalyticsHelper.formatDateKey(nowMillis)
         val sessionsToday = if (_selectedDateKey.value == todayKey) {
             currentDaySessions.value
@@ -2182,16 +2412,61 @@ class DailyTrackerViewModel(
             checklistCompletions = allChecklistCompletions.value,
             nowMillis = nowMillis
         )
-        return resolvePriorityActionFromData(
+        val activeIds = checklistToday.map { it.item.id }
+        val excluded = currentNormalizedExcludedPriorityItems(activeIds)
+        val priorityTiers = currentNormalizedPriorityTiers(activeIds, excluded)
+        val skipRules = currentNormalizedPrioritySkipRules(activeIds)
+        return resolvePriorityStepFromData(
             summaryToday = summaryToday,
             sessionsToday = sessionsToday,
             checklistToday = checklistToday,
             targetReadingMinutes = targetReadingMinutes,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            currentScreen = currentScreen,
+            visitedScreens = visitedScreens,
+            priorityTiers = priorityTiers,
+            skipRules = skipRules,
+            excludedItems = excluded
         )
     }
 
     companion object {
+        const val MORNING_CHANTING_CUTOFF_HOUR = 12
+
+        fun resolveTopPendingTodoIdFromData(
+            checklistToday: List<ChecklistEntry>,
+            priorityTiers: List<List<PriorityItemKey>>? = null,
+            skipRules: Map<PriorityItemKey, PrioritySkipRule>? = null,
+            nowMillis: Long = System.currentTimeMillis(),
+            excludedItems: Set<PriorityItemKey> = emptySet()
+        ): Long? {
+            val activeIds = checklistToday.map { it.item.id }
+            val normalizedExcluded = PriorityExcludedItems.normalize(excludedItems, activeIds)
+            val normalized = ActivityPriorityOrder.normalizeTiers(
+                priorityTiers ?: ActivityPriorityOrder.defaultTiers(activeIds),
+                activeIds,
+                normalizedExcluded
+            )
+            val normalizedSkipRules = PrioritySkipRules.normalize(skipRules, activeIds)
+            val pendingById = checklistToday
+                .filter {
+                    val todoKey = PriorityItemKey.TodoItem(it.item.id)
+                    !it.isCompleted &&
+                        todoKey !in normalizedExcluded &&
+                        !PrioritySkipRules.isSkipped(normalizedSkipRules, todoKey, nowMillis)
+                }
+                .associateBy { it.item.id }
+            if (pendingById.isEmpty()) return null
+            normalized.forEach { tier ->
+                tier.forEach { key ->
+                    if (key is PriorityItemKey.TodoItem && key.itemId in pendingById) {
+                        return key.itemId
+                    }
+                }
+            }
+            return pendingById.keys.firstOrNull()
+        }
+
         fun computeReadingTargetMinutes(
             sessions: List<ActivitySession>,
             summaries: List<DailySummary>,
@@ -2240,15 +2515,41 @@ class DailyTrackerViewModel(
             sessionsToday: List<ActivitySession>,
             checklistToday: List<ChecklistEntry>,
             targetReadingMinutes: Long,
-            nowMillis: Long = System.currentTimeMillis()
-        ): QuickPulsePriorityAction {
-            val chantedDone = summaryToday?.chanted16Rounds == true
-            // Priority 1: Chanting always takes top priority until completed (highest in morning < 12 PM & whenever incomplete)
-            if (!chantedDone) {
-                return QuickPulsePriorityAction.OpenChanting
-            }
+            nowMillis: Long = System.currentTimeMillis(),
+            currentScreen: SubScreenKey? = null,
+            visitedScreens: Set<SubScreenKey> = emptySet(),
+            priorityTiers: List<List<PriorityItemKey>>? = null,
+            skipRules: Map<PriorityItemKey, PrioritySkipRule>? = null,
+            excludedItems: Set<PriorityItemKey> = emptySet()
+        ): QuickPulsePriorityAction = resolvePriorityStepFromData(
+            summaryToday = summaryToday,
+            sessionsToday = sessionsToday,
+            checklistToday = checklistToday,
+            targetReadingMinutes = targetReadingMinutes,
+            nowMillis = nowMillis,
+            currentScreen = currentScreen,
+            visitedScreens = visitedScreens,
+            priorityTiers = priorityTiers,
+            skipRules = skipRules,
+            excludedItems = excludedItems
+        ).action
 
-            // Priority 2 (Equal): Book Reading & Prabhupada Lectures
+        fun resolvePriorityStepFromData(
+            summaryToday: DailySummary?,
+            sessionsToday: List<ActivitySession>,
+            checklistToday: List<ChecklistEntry>,
+            targetReadingMinutes: Long,
+            nowMillis: Long = System.currentTimeMillis(),
+            currentScreen: SubScreenKey? = null,
+            visitedScreens: Set<SubScreenKey> = emptySet(),
+            priorityTiers: List<List<PriorityItemKey>>? = null,
+            skipRules: Map<PriorityItemKey, PrioritySkipRule>? = null,
+            excludedItems: Set<PriorityItemKey> = emptySet()
+        ): QuickPulsePriorityResolution {
+            val activeTodoIds = checklistToday.map { it.item.id }
+            val normalizedExcluded = PriorityExcludedItems.normalize(excludedItems, activeTodoIds)
+            val normalizedSkipRules = PrioritySkipRules.normalize(skipRules, activeTodoIds)
+
             val savedReadingMins = sessionsToday
                 .filter { it.activityType == "READING" && !it.isRunning }
                 .sumOf { it.durationMinutes }
@@ -2256,30 +2557,156 @@ class DailyTrackerViewModel(
                 .filter { it.activityType == "READING" && it.isRunning }
                 .sumOf { ((nowMillis - it.startTimeMillis).coerceAtLeast(0L) / 60_000L) }
             val todayReadingMinutes = savedReadingMins + activeReadingElapsedMins
+            val safeTargetMinutes = maxOf(1L, targetReadingMinutes)
 
-            val readingPending = todayReadingMinutes < maxOf(1L, targetReadingMinutes)
+            val chantingPending = summaryToday?.chanted16Rounds != true
+            val readingPending = todayReadingMinutes < safeTargetMinutes
             val lecturePending = summaryToday?.prabhupadaLectureWatched != true
+            val checklistById = checklistToday.associateBy { it.item.id }
 
-            if (readingPending && lecturePending) {
-                return QuickPulsePriorityAction.ChooseReadingOrLecture(
-                    todayReadingMinutes = todayReadingMinutes,
-                    targetReadingMinutes = maxOf(1L, targetReadingMinutes)
+            fun isPending(key: PriorityItemKey): Boolean {
+                if (key in normalizedExcluded) {
+                    return false
+                }
+                if (PrioritySkipRules.isSkipped(normalizedSkipRules, key, nowMillis)) {
+                    return false
+                }
+                return when (key) {
+                    PriorityItemKey.Chanting -> chantingPending
+                    PriorityItemKey.Reading -> readingPending
+                    PriorityItemKey.Lecture -> lecturePending
+                    is PriorityItemKey.TodoItem -> checklistById[key.itemId]?.let { !it.isCompleted } == true
+                }
+            }
+
+            val normalizedTiers = ActivityPriorityOrder.normalizeTiers(
+                priorityTiers ?: ActivityPriorityOrder.defaultTiers(activeTodoIds),
+                activeTodoIds,
+                normalizedExcluded
+            )
+            val pendingTiers = normalizedTiers
+                .map { tier -> tier.filter(::isPending) }
+                .filter { it.isNotEmpty() }
+
+            val pendingScreens = pendingTiers
+                .flatten()
+                .map { it.toSubScreenKey() }
+                .toSet()
+
+            val topPendingTodoId = resolveTopPendingTodoIdFromData(
+                checklistToday = checklistToday,
+                priorityTiers = normalizedTiers,
+                skipRules = normalizedSkipRules,
+                nowMillis = nowMillis,
+                excludedItems = normalizedExcluded
+            )
+
+            if (pendingScreens.isEmpty()) {
+                return QuickPulsePriorityResolution(
+                    action = QuickPulsePriorityAction.AllCompleted,
+                    visitedScreens = emptySet(),
+                    highlightedTodoItemId = null
                 )
             }
-            if (readingPending) {
-                return QuickPulsePriorityAction.OpenReading
-            }
-            if (lecturePending) {
-                return QuickPulsePriorityAction.OpenLecture
+
+            if (currentScreen != null && pendingScreens == setOf(currentScreen)) {
+                return QuickPulsePriorityResolution(
+                    action = QuickPulsePriorityAction.OnlyCurrentRemaining,
+                    visitedScreens = setOf(currentScreen),
+                    highlightedTodoItemId = if (currentScreen == SubScreenKey.DAILY_TODO) topPendingTodoId else null
+                )
             }
 
-            // Priority 3 (Least): Daily Todo
-            val hasPendingTodo = checklistToday.isNotEmpty() && checklistToday.any { !it.isCompleted }
-            if (hasPendingTodo) {
-                return QuickPulsePriorityAction.OpenDailyTodo
+            val isPriorityScreen = currentScreen in pendingScreens ||
+                currentScreen == SubScreenKey.CHANTING ||
+                currentScreen == SubScreenKey.READING ||
+                currentScreen == SubScreenKey.LECTURES ||
+                currentScreen == SubScreenKey.DAILY_TODO
+
+            val effectiveVisited = if (currentScreen != null && isPriorityScreen) {
+                visitedScreens + currentScreen
+            } else {
+                visitedScreens
             }
 
-            return QuickPulsePriorityAction.AllCompleted
+            val remainingUnvisited = pendingScreens - effectiveVisited
+            val didWrap = remainingUnvisited.isEmpty()
+            val candidateScreens = if (didWrap) {
+                if (currentScreen != null && isPriorityScreen) pendingScreens - currentScreen else pendingScreens
+            } else {
+                remainingUnvisited
+            }
+            val baseVisited = if (didWrap) emptySet() else effectiveVisited
+
+            // Pick the highest-priority tier that contains at least one candidate screen.
+            val winningTierKeys = pendingTiers
+                .firstOrNull { tier -> tier.any { it.toSubScreenKey() in candidateScreens } }
+                ?.filter { it.toSubScreenKey() in candidateScreens }
+                ?: return QuickPulsePriorityResolution(
+                    action = QuickPulsePriorityAction.AllCompleted,
+                    visitedScreens = emptySet()
+                )
+
+            // Deduplicate by SubScreenKey while preserving first (highest-priority) todo item per tier.
+            val distinctByScreen = LinkedHashMap<SubScreenKey, PriorityItemKey>()
+            winningTierKeys.forEach { key ->
+                val screen = key.toSubScreenKey()
+                if (screen !in distinctByScreen) {
+                    distinctByScreen[screen] = key
+                }
+            }
+
+            if (distinctByScreen.size == 1) {
+                val singleKey = distinctByScreen.values.first()
+                return when (singleKey) {
+                    PriorityItemKey.Chanting -> QuickPulsePriorityResolution(
+                        action = QuickPulsePriorityAction.OpenChanting,
+                        visitedScreens = baseVisited + SubScreenKey.CHANTING
+                    )
+                    PriorityItemKey.Reading -> QuickPulsePriorityResolution(
+                        action = QuickPulsePriorityAction.OpenReading,
+                        visitedScreens = baseVisited + SubScreenKey.READING
+                    )
+                    PriorityItemKey.Lecture -> QuickPulsePriorityResolution(
+                        action = QuickPulsePriorityAction.OpenLecture,
+                        visitedScreens = baseVisited + SubScreenKey.LECTURES
+                    )
+                    is PriorityItemKey.TodoItem -> QuickPulsePriorityResolution(
+                        action = QuickPulsePriorityAction.OpenDailyTodo,
+                        visitedScreens = baseVisited + SubScreenKey.DAILY_TODO,
+                        highlightedTodoItemId = singleKey.itemId
+                    )
+                }
+            }
+
+            if (distinctByScreen.keys == setOf(SubScreenKey.READING, SubScreenKey.LECTURES)) {
+                return QuickPulsePriorityResolution(
+                    action = QuickPulsePriorityAction.ChooseReadingOrLecture(
+                        todayReadingMinutes = todayReadingMinutes,
+                        targetReadingMinutes = safeTargetMinutes
+                    ),
+                    visitedScreens = baseVisited
+                )
+            }
+
+            val options = distinctByScreen.values.map { key ->
+                when (key) {
+                    PriorityItemKey.Chanting -> PriorityChoiceOption.Chanting
+                    PriorityItemKey.Reading -> PriorityChoiceOption.Reading(
+                        todayReadingMinutes = todayReadingMinutes,
+                        targetReadingMinutes = safeTargetMinutes
+                    )
+                    PriorityItemKey.Lecture -> PriorityChoiceOption.Lecture
+                    is PriorityItemKey.TodoItem -> PriorityChoiceOption.TodoItem(
+                        itemId = key.itemId,
+                        title = checklistById[key.itemId]?.item?.title ?: "Daily Todo"
+                    )
+                }
+            }
+            return QuickPulsePriorityResolution(
+                action = QuickPulsePriorityAction.ChoosePriorityOptions(options),
+                visitedScreens = baseVisited
+            )
         }
     }
 

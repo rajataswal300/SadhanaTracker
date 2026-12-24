@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +71,14 @@ import com.example.data.model.SubScreenAlignment
 import com.example.data.model.SubScreenKey
 import com.example.data.prefs.LayoutPreferences
 import com.example.data.repository.TrackerRepository
+import com.example.data.model.ActivityPriorityOrder
+import com.example.data.model.PriorityItemKey
+import com.example.ui.components.ActivityPriorityDialog
 import com.example.ui.components.HomeClockSettingsDialog
+import com.example.ui.components.MSG_ONLY_CURRENT_PRIORITY_REMAINING
+import com.example.ui.components.MultiPriorityChoiceDialog
+import com.example.ui.components.ReadingOrLecturePriorityDialog
+import com.example.ui.components.dispatchQuickPulsePriorityAction
 import com.example.ui.screens.DailyTodoTabScreen
 import com.example.ui.screens.DailyTrackerScreen
 import com.example.ui.screens.MayaTabScreen
@@ -80,6 +88,7 @@ import com.example.ui.screens.SadhanaSubFilter
 import com.example.ui.screens.SadhanaTabScreen
 import com.example.ui.screens.SleepTabScreen
 import com.example.ui.viewmodel.DailyTrackerViewModel
+import com.example.ui.viewmodel.PriorityChoiceOption
 import com.example.ui.viewmodel.QuickPulsePriorityAction
 import kotlinx.coroutines.cancel
 import org.junit.After
@@ -122,9 +131,15 @@ class MultiTabNavigationUiTest {
 
     private var onSystemBackTrigger: (() -> Unit)? = null
 
+    private var testHostWindow: android.view.Window? = null
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun MultiTabTestHost() {
+        val hostContext = androidx.compose.ui.platform.LocalContext.current
+        testHostWindow = (hostContext as? android.app.Activity)?.window
+        var isReadingDimActive by remember { mutableStateOf(false) }
+
         var showAnalyticsScreen by remember { mutableStateOf(false) }
         var showNotesScreen by remember { mutableStateOf(false) }
         var showDailyTodoScreen by remember { mutableStateOf(false) }
@@ -162,13 +177,83 @@ class MultiTabNavigationUiTest {
 
         var showOverflowMenu by remember { mutableStateOf(false) }
         var showHomeClockDialog by remember { mutableStateOf(false) }
+        var showPriorityDialog by remember { mutableStateOf(false) }
+        var pendingReadingOrLectureChoice by remember {
+            mutableStateOf<QuickPulsePriorityAction.ChooseReadingOrLecture?>(null)
+        }
+        var pendingMultiPriorityChoice by remember {
+            mutableStateOf<QuickPulsePriorityAction.ChoosePriorityOptions?>(null)
+        }
+        var highlightedTodoItemId by remember { mutableStateOf<Long?>(null) }
+        var visitedPriorityScreens by remember { mutableStateOf<Set<SubScreenKey>>(emptySet()) }
+        var pendingChoiceBaseVisited by remember { mutableStateOf<Set<SubScreenKey>>(emptySet()) }
         val homeClockSettings by viewModel.homeClockSettings.collectAsStateWithLifecycle()
+
+        androidx.compose.runtime.LaunchedEffect(hasActiveSubScreen) {
+            if (!hasActiveSubScreen) {
+                visitedPriorityScreens = emptySet()
+                pendingChoiceBaseVisited = emptySet()
+                highlightedTodoItemId = null
+            }
+        }
+
+        val navigateToSadhana: (SadhanaSubFilter) -> Unit = { filter ->
+            showAnalyticsScreen = false
+            showNotesScreen = false
+            showDailyTodoScreen = false
+            showSleepScreen = false
+            showMayaScreen = false
+            highlightedTodoItemId = null
+            activeSadhanaTopic = filter
+        }
+        val navigateToDailyTodo: (Long?) -> Unit = { highlightId ->
+            showAnalyticsScreen = false
+            showNotesScreen = false
+            showSleepScreen = false
+            showMayaScreen = false
+            activeSadhanaTopic = null
+            highlightedTodoItemId = highlightId
+            showDailyTodoScreen = true
+        }
+        val triggerPriorityNavigation: (SubScreenKey?) -> Unit = { currentScreen ->
+            val step = viewModel.resolveQuickPulsePriorityStep(
+                currentScreen = currentScreen,
+                visitedScreens = visitedPriorityScreens
+            )
+            when (step.action) {
+                is QuickPulsePriorityAction.ChooseReadingOrLecture,
+                is QuickPulsePriorityAction.ChoosePriorityOptions -> {
+                    pendingChoiceBaseVisited = step.visitedScreens
+                }
+                QuickPulsePriorityAction.OnlyCurrentRemaining -> {
+                    visitedPriorityScreens = step.visitedScreens
+                    if (currentScreen == SubScreenKey.DAILY_TODO) {
+                        highlightedTodoItemId = step.highlightedTodoItemId
+                    }
+                }
+                else -> {
+                    visitedPriorityScreens = step.visitedScreens
+                }
+            }
+            dispatchQuickPulsePriorityAction(
+                context = hostContext,
+                action = step.action,
+                onNavigateToSadhana = navigateToSadhana,
+                onNavigateToDailyTodo = { navigateToDailyTodo(step.highlightedTodoItemId) },
+                onShowReadingOrLectureDialog = { choice ->
+                    pendingReadingOrLectureChoice = choice
+                },
+                onShowMultiPriorityDialog = { choice ->
+                    pendingMultiPriorityChoice = choice
+                }
+            )
+        }
 
         val hideTopHeaderStrip = showNotesScreen || showSleepScreen || showDailyTodoScreen || showMayaScreen || activeSadhanaTopic != null
 
         MaterialTheme {
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = if (isReadingDimActive) androidx.compose.ui.graphics.Color(0xFF070605) else MaterialTheme.colorScheme.background,
                 topBar = {
                     if (!hideTopHeaderStrip) {
                         val hostTopBarTitle = when {
@@ -288,6 +373,17 @@ class MultiTabNavigationUiTest {
                                     modifier = Modifier.testTag("overflow_menu_awareness_item")
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Priority Order") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.SwapVert, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showPriorityDialog = true
+                                    },
+                                    modifier = Modifier.testTag("overflow_menu_priority_item")
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Account & Cloud Sync") },
                                     leadingIcon = {
                                         Icon(Icons.Default.CloudSync, contentDescription = null)
@@ -332,14 +428,21 @@ class MultiTabNavigationUiTest {
                             viewModel = viewModel,
                             selectedDateKey = selectedDateKey,
                             activeSessions = activeSessions,
-                            dailySummary = daySummary
+                            dailySummary = daySummary,
+                            onTriggerPriorityAction = {
+                                triggerPriorityNavigation(SubScreenKey.NOTES)
+                            }
                         )
                     } else if (showDailyTodoScreen) {
                         DailyTodoTabScreen(
                             viewModel = viewModel,
                             selectedDateKey = selectedDateKey,
                             activeSessions = activeSessions,
-                            checklistEntries = checklistEntries
+                            checklistEntries = checklistEntries,
+                            onTriggerPriorityAction = {
+                                triggerPriorityNavigation(SubScreenKey.DAILY_TODO)
+                            },
+                            highlightedTodoItemId = highlightedTodoItemId
                         )
                     } else if (showSleepScreen) {
                         SleepTabScreen(
@@ -347,7 +450,10 @@ class MultiTabNavigationUiTest {
                             selectedDateKey = selectedDateKey,
                             sessions = daySessions,
                             activeSessions = activeSessions,
-                            dailySummary = daySummary
+                            dailySummary = daySummary,
+                            onTriggerPriorityAction = {
+                                triggerPriorityNavigation(SubScreenKey.SLEEP)
+                            }
                         )
                     } else if (showMayaScreen) {
                         MayaTabScreen(
@@ -357,16 +463,29 @@ class MultiTabNavigationUiTest {
                             dailySummary = daySummary,
                             onNavigateToNotes = {
                                 showNotesScreen = true
+                            },
+                            onTriggerPriorityAction = {
+                                triggerPriorityNavigation(SubScreenKey.MAYA)
                             }
                         )
                     } else if (activeSadhanaTopic != null) {
+                        val currentSadhanaFilter = activeSadhanaTopic!!
+                        val currentSadhanaKey = when (currentSadhanaFilter) {
+                            SadhanaSubFilter.CHANTING -> SubScreenKey.CHANTING
+                            SadhanaSubFilter.READING -> SubScreenKey.READING
+                            SadhanaSubFilter.LECTURES -> SubScreenKey.LECTURES
+                        }
                         SadhanaTabScreen(
                             viewModel = viewModel,
                             selectedDateKey = selectedDateKey,
                             sessions = daySessions,
                             activeSessions = activeSessions,
                             dailySummary = daySummary,
-                            activeSubFilter = activeSadhanaTopic!!
+                            activeSubFilter = currentSadhanaFilter,
+                            onReadingDimActiveChanged = { isReadingDimActive = it },
+                            onTriggerPriorityAction = {
+                                triggerPriorityNavigation(currentSadhanaKey)
+                            }
                         )
                     } else if (showAnalyticsScreen) {
                         ReportsScreen(viewModel = viewModel)
@@ -386,14 +505,7 @@ class MultiTabNavigationUiTest {
                                 activeSadhanaTopic = null
                                 showSleepScreen = true
                             },
-                            onNavigateToSadhana = { filter ->
-                                showAnalyticsScreen = false
-                                showNotesScreen = false
-                                showDailyTodoScreen = false
-                                showSleepScreen = false
-                                showMayaScreen = false
-                                activeSadhanaTopic = filter
-                            },
+                            onNavigateToSadhana = navigateToSadhana,
                             onNavigateToMaya = {
                                 showAnalyticsScreen = false
                                 showNotesScreen = false
@@ -402,14 +514,7 @@ class MultiTabNavigationUiTest {
                                 activeSadhanaTopic = null
                                 showMayaScreen = true
                             },
-                            onNavigateToDailyTodo = {
-                                showAnalyticsScreen = false
-                                showNotesScreen = false
-                                showSleepScreen = false
-                                showMayaScreen = false
-                                activeSadhanaTopic = null
-                                showDailyTodoScreen = true
-                            },
+                            onNavigateToDailyTodo = { navigateToDailyTodo(null) },
                             onNavigateToNotes = {
                                 showAnalyticsScreen = false
                                 showDailyTodoScreen = false
@@ -417,6 +522,9 @@ class MultiTabNavigationUiTest {
                                 showMayaScreen = false
                                 activeSadhanaTopic = null
                                 showNotesScreen = true
+                            },
+                            onTriggerPriorityAction = {
+                                triggerPriorityNavigation(null)
                             }
                         )
                     }
@@ -433,6 +541,63 @@ class MultiTabNavigationUiTest {
                     onChangeFontScale = { viewModel.setHomeClockFontScale(it) },
                     onResetDefaults = { viewModel.resetHomeClockSettings() },
                     onDismiss = { showHomeClockDialog = false }
+                )
+            }
+            pendingReadingOrLectureChoice?.let { tieChoice ->
+                ReadingOrLecturePriorityDialog(
+                    todayReadingMinutes = tieChoice.todayReadingMinutes,
+                    targetReadingMinutes = tieChoice.targetReadingMinutes,
+                    onChooseReading = {
+                        pendingReadingOrLectureChoice = null
+                        visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.READING
+                        navigateToSadhana(SadhanaSubFilter.READING)
+                    },
+                    onChooseLecture = {
+                        pendingReadingOrLectureChoice = null
+                        visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.LECTURES
+                        navigateToSadhana(SadhanaSubFilter.LECTURES)
+                    },
+                    onDismiss = { pendingReadingOrLectureChoice = null }
+                )
+            }
+            pendingMultiPriorityChoice?.let { multiChoice ->
+                MultiPriorityChoiceDialog(
+                    options = multiChoice.options,
+                    onSelectOption = { option ->
+                        pendingMultiPriorityChoice = null
+                        when (option) {
+                            PriorityChoiceOption.Chanting -> {
+                                visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.CHANTING
+                                navigateToSadhana(SadhanaSubFilter.CHANTING)
+                            }
+                            is PriorityChoiceOption.Reading -> {
+                                visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.READING
+                                navigateToSadhana(SadhanaSubFilter.READING)
+                            }
+                            PriorityChoiceOption.Lecture -> {
+                                visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.LECTURES
+                                navigateToSadhana(SadhanaSubFilter.LECTURES)
+                            }
+                            is PriorityChoiceOption.TodoItem -> {
+                                visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.DAILY_TODO
+                                navigateToDailyTodo(option.itemId)
+                            }
+                        }
+                    },
+                    onDismiss = { pendingMultiPriorityChoice = null }
+                )
+            }
+            if (showPriorityDialog) {
+                val priorityTiers by viewModel.activityPriorityTiers.collectAsStateWithLifecycle()
+                val checklistItems by viewModel.allChecklistItems.collectAsStateWithLifecycle()
+                ActivityPriorityDialog(
+                    tiers = priorityTiers,
+                    checklistItems = checklistItems,
+                    onMoveUp = { viewModel.movePriorityItemUp(it) },
+                    onMoveDown = { viewModel.movePriorityItemDown(it) },
+                    onToggleTieWithAbove = { viewModel.togglePriorityTieWithAbove(it) },
+                    onResetDefaults = { viewModel.resetActivityPriorityTiers() },
+                    onDismiss = { showPriorityDialog = false }
                 )
             }
         }
@@ -1552,6 +1717,14 @@ class MultiTabNavigationUiTest {
 
     @Test
     fun `red priority dot routes to Chanting first and offers Reading or Lecture dialog once Chanting is completed`() {
+        val morningCal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 10)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        viewModel.priorityClockMillisProvider = { morningCal.timeInMillis }
+
         composeTestRule.setContent {
             MultiTabTestHost()
         }
@@ -2568,6 +2741,818 @@ class MultiTabNavigationUiTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_clock_font_size_label").performScrollTo().assertTextContains("100%")
         assertEquals(1.00f, viewModel.homeClockSettings.value.fontScale, 0.001f)
+    }
+
+    @Test
+    @Config(qualifiers = "w420dp-h840dp")
+    fun `book reading timer lowers screen brightness, shows dark dim screen, adjusts level, undims, and restores on exit or finish`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = LayoutPreferences(context)
+        prefs.saveReadingDimBrightness(LayoutPreferences.DEFAULT_READING_DIM_BRIGHTNESS)
+        com.example.data.awareness.AwarenessPreferences(context).hasPromptedPhoneStatePermission = true
+
+        viewModel.viewModelScope.cancel()
+        viewModel = DailyTrackerViewModel(TrackerRepository(db.activityDao(), db.bookDao()), prefs)
+
+        kotlinx.coroutines.runBlocking {
+            db.bookDao().insertBook(
+                com.example.data.model.BookEntity(
+                    title = "Bhagavad Gita As It Is",
+                    status = com.example.data.model.BookStatus.READING
+                )
+            )
+        }
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 400.dp, height = 780.dp)) {
+                MultiTabTestHost()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Navigate to Book Reading screen
+        composeTestRule.onNodeWithTag("pulse_chip_reading").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Before starting timer: dim overlay is absent and window brightness is normal (< 0)
+        composeTestRule.onNodeWithTag("reading_dim_overlay").assertDoesNotExist()
+        assertTrue(
+            "Brightness should be untouched before starting reading timer",
+            (testHostWindow?.attributes?.screenBrightness ?: -1f) < 0f
+        )
+
+        // Wait for book chip to load and start Book Reading timer
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithText("Start Reading \"Bhagavad Gita As It Is\"")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("start_reading_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Dim Mode activates automatically: dark dim screen shown and window brightness lowered to 5%
+        composeTestRule.onNodeWithTag("reading_dim_overlay").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reading_dim_book_title").assertTextContains("Bhagavad Gita As It Is")
+        composeTestRule.onNodeWithTag("reading_dim_timer_text").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reading_dim_brightness_label").assertTextContains("5%")
+        assertEquals(0.05f, testHostWindow?.attributes?.screenBrightness ?: -1f, 0.005f)
+
+        // Adjust Dim Brightness slider to 20% -> label, ViewModel, and window brightness update live
+        composeTestRule.onNodeWithTag("reading_dim_brightness_slider")
+            .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.SetProgress]
+            .action?.invoke(0.20f)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_dim_brightness_label").assertTextContains("20%")
+        assertEquals(0.20f, viewModel.readingDimBrightness.value, 0.01f)
+        assertEquals(0.20f, testHostWindow?.attributes?.screenBrightness ?: -1f, 0.01f)
+
+        // Tap Undim Screen -> returns to normal Book Reading view, restores brightness, and shows Dim Screen button
+        composeTestRule.onNodeWithTag("reading_dim_undim_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_dim_overlay").assertDoesNotExist()
+        assertTrue(
+            "Brightness should restore when temporarily undimmed",
+            (testHostWindow?.attributes?.screenBrightness ?: -1f) < 0f
+        )
+        composeTestRule.onNodeWithTag("reading_redim_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Re-dimmed via Dim Screen button
+        composeTestRule.onNodeWithTag("reading_dim_overlay").assertIsDisplayed()
+        assertEquals(0.20f, testHostWindow?.attributes?.screenBrightness ?: -1f, 0.01f)
+
+        // Leaving Book Reading via Back restores normal brightness even while timer stays running
+        composeTestRule.runOnUiThread { onSystemBackTrigger?.invoke() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("daily_tracker_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reading_dim_overlay").assertDoesNotExist()
+        assertTrue(
+            "Brightness must restore when leaving Book Reading screen",
+            (testHostWindow?.attributes?.screenBrightness ?: -1f) < 0f
+        )
+
+        // Re-entering Book Reading while timer is running re-engages Dim Mode automatically
+        composeTestRule.onNodeWithTag("pulse_chip_reading").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_dim_overlay").assertIsDisplayed()
+        assertEquals(0.20f, testHostWindow?.attributes?.screenBrightness ?: -1f, 0.01f)
+
+        // Finishing reading from dim screen stops session, exits dim mode, and restores normal brightness
+        composeTestRule.onNodeWithTag("reading_dim_finish_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithTag("reading_dim_overlay").fetchSemanticsNodes().isEmpty()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_section_card").performScrollTo().assertIsDisplayed()
+        assertTrue(
+            "Brightness must restore after finishing reading session",
+            (testHostWindow?.attributes?.screenBrightness ?: -1f) < 0f
+        )
+    }
+
+    @Test
+    fun `afternoon chanting cutoff skips chanting at and after 12 PM and cycles pending screens in priority order`() {
+        fun timeAt(hour: Int, minute: Int): Long = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, hour)
+            set(java.util.Calendar.MINUTE, minute)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val beforeNoon = timeAt(11, 59)
+        val exactNoon = timeAt(12, 0)
+        val night = timeAt(20, 30)
+        val todayKey = com.example.ui.viewmodel.AnalyticsHelper.formatDateKey(night)
+
+        val pendingTodo = ChecklistEntry(
+            item = ChecklistItem(id = 1L, title = "Clean altar", createdAtMillis = 0L),
+            isCompleted = false
+        )
+        val doneTodo = ChecklistEntry(
+            item = ChecklistItem(id = 1L, title = "Clean altar", createdAtMillis = 0L),
+            isCompleted = true
+        )
+        val partialReading = listOf(
+            ActivitySession(
+                dateKey = todayKey,
+                activityType = "READING",
+                subType = "READING",
+                durationMinutes = 10L,
+                startTimeMillis = night - 10 * 60_000L,
+                endTimeMillis = night
+            )
+        )
+        val completedReading = listOf(
+            ActivitySession(
+                dateKey = todayKey,
+                activityType = "READING",
+                subType = "READING",
+                durationMinutes = 30L,
+                startTimeMillis = night - 30 * 60_000L,
+                endTimeMillis = night
+            )
+        )
+        val uncheckedAll = DailySummary(
+            dateKey = todayKey,
+            chanted16Rounds = false,
+            prabhupadaLectureWatched = false
+        )
+        val onlyChantingUnchecked = DailySummary(
+            dateKey = todayKey,
+            chanted16Rounds = false,
+            prabhupadaLectureWatched = true
+        )
+
+        // 11:59 AM still includes Chanting as Priority 1
+        assertEquals(
+            QuickPulsePriorityAction.OpenChanting,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon
+            )
+        )
+
+        // At 12:00 PM exact and at night, unchecked Chanting is skipped completely
+        assertEquals(
+            QuickPulsePriorityAction.ChooseReadingOrLecture(todayReadingMinutes = 10L, targetReadingMinutes = 30L),
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = exactNoon
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OpenReading,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = onlyChantingUnchecked,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = night
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OpenDailyTodo,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = onlyChantingUnchecked,
+                sessionsToday = completedReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = night
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.AllCompleted,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = onlyChantingUnchecked,
+                sessionsToday = completedReading,
+                checklistToday = listOf(doneTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = night
+            )
+        )
+
+        // Cycling from sub-screens in the morning (11:59 AM)
+        assertEquals(
+            QuickPulsePriorityAction.ChooseReadingOrLecture(todayReadingMinutes = 10L, targetReadingMinutes = 30L),
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon,
+                currentScreen = SubScreenKey.CHANTING
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OpenChanting,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon,
+                currentScreen = SubScreenKey.READING
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OpenLecture,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon,
+                currentScreen = SubScreenKey.READING,
+                visitedScreens = setOf(SubScreenKey.CHANTING)
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OpenReading,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon,
+                currentScreen = SubScreenKey.LECTURES,
+                visitedScreens = setOf(SubScreenKey.CHANTING)
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OpenChanting,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon,
+                currentScreen = SubScreenKey.DAILY_TODO
+            )
+        )
+        assertEquals(
+            QuickPulsePriorityAction.OnlyCurrentRemaining,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = onlyChantingUnchecked,
+                sessionsToday = completedReading,
+                checklistToday = listOf(doneTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = beforeNoon,
+                currentScreen = SubScreenKey.CHANTING
+            )
+        )
+
+        // Cycling from Daily Todo at night skips unchecked Chanting and goes to Reading/Lecture chooser
+        assertEquals(
+            QuickPulsePriorityAction.ChooseReadingOrLecture(todayReadingMinutes = 10L, targetReadingMinutes = 30L),
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = uncheckedAll,
+                sessionsToday = partialReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = night,
+                currentScreen = SubScreenKey.DAILY_TODO
+            )
+        )
+        // Only Todo remaining at night (even though Chanting is unchecked) -> OnlyCurrentRemaining
+        assertEquals(
+            QuickPulsePriorityAction.OnlyCurrentRemaining,
+            DailyTrackerViewModel.resolvePriorityActionFromData(
+                summaryToday = onlyChantingUnchecked,
+                sessionsToday = completedReading,
+                checklistToday = listOf(pendingTodo),
+                targetReadingMinutes = 30L,
+                nowMillis = night,
+                currentScreen = SubScreenKey.DAILY_TODO
+            )
+        )
+        // Non-priority sub-screens act like Home (top priority, skipping Chanting at night)
+        listOf(SubScreenKey.SLEEP, SubScreenKey.MAYA, SubScreenKey.NOTES).forEach { nonPriorityScreen ->
+            assertEquals(
+                QuickPulsePriorityAction.OpenReading,
+                DailyTrackerViewModel.resolvePriorityActionFromData(
+                    summaryToday = onlyChantingUnchecked,
+                    sessionsToday = partialReading,
+                    checklistToday = listOf(pendingTodo),
+                    targetReadingMinutes = 30L,
+                    nowMillis = night,
+                    currentScreen = nonPriorityScreen
+                )
+            )
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w420dp-h840dp")
+    fun `red priority dot appears on all activity sub-screens, skips chanting after 12 PM, and cycles pending screens`() {
+        val nightCal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 20)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        viewModel.priorityClockMillisProvider = { nightCal.timeInMillis }
+
+        // Seed one unchecked Daily Todo item so Todo tier is active
+        kotlinx.coroutines.runBlocking {
+            db.activityDao().insertChecklistItem(ChecklistItem(title = "Evening prep", createdAtMillis = 0L))
+        }
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 400.dp, height = 780.dp)) {
+                MultiTabTestHost()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. After 12 PM with Chanting unchecked -> Home red dot skips Chanting and opens Reading/Lecture chooser
+        composeTestRule.onNodeWithTag("pulse_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_or_lecture_priority_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("priority_choice_reading_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_section_card").performScrollTo().assertIsDisplayed()
+
+        // 2. Red priority dot sits next to green alignment dot on Reading -> tapping cycles to Lecture
+        composeTestRule.onNodeWithTag("subscreen_alignment_glow_dot").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("subscreen_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lecture_section_card").performScrollTo().assertIsDisplayed()
+
+        // 3. Tapping red dot on Lecture advances to Daily Todo (does NOT bounce back to Reading!)
+        composeTestRule.onNodeWithTag("subscreen_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("daily_todo_tab_screen").assertIsDisplayed()
+
+        // 3b. All pending screens visited -> tapping red dot on Daily Todo wraps cleanly to Reading/Lecture chooser (skipping Chanting after 12 PM)
+        composeTestRule.onNodeWithTag("subscreen_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reading_or_lecture_priority_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("priority_choice_dismiss_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 4. Verify red dot exists on all remaining activity sub-screens (Sleep, Chanting, Daily Todo, Maya, Notes)
+        composeTestRule.runOnUiThread { onSystemBackTrigger?.invoke() }
+        composeTestRule.waitForIdle()
+        val chipsAndScreens = listOf(
+            "pulse_chip_sleep" to "sleep_tab_screen",
+            "pulse_chip_chanting" to "sadhana_tab_screen",
+            "pulse_chip_daily_todo" to "daily_todo_tab_screen",
+            "pulse_chip_maya" to "maya_tab_screen",
+            "pulse_chip_notes" to "notes_learnings_screen"
+        )
+        chipsAndScreens.forEach { (chipTag, screenTag) ->
+            composeTestRule.onNodeWithTag(chipTag).assertIsDisplayed().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(screenTag).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("subscreen_alignment_glow_dot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("subscreen_priority_glow_dot").assertIsDisplayed()
+            composeTestRule.runOnUiThread { onSystemBackTrigger?.invoke() }
+            composeTestRule.waitForIdle()
+        }
+
+        // 5. Complete Reading & Lecture (leave Chanting unchecked & Todo pending) -> tapping red dot on Daily Todo shows single-remaining toast
+        val todayKey = com.example.ui.viewmodel.AnalyticsHelper.formatDateKey(nightCal.timeInMillis)
+        kotlinx.coroutines.runBlocking {
+            db.activityDao().insertSession(
+                ActivitySession(
+                    dateKey = todayKey,
+                    activityType = "READING",
+                    subType = "READING",
+                    durationMinutes = 30L,
+                    startTimeMillis = nightCal.timeInMillis - 30 * 60_000L,
+                    endTimeMillis = nightCal.timeInMillis
+                )
+            )
+            val existing = db.activityDao().getDailySummaryOnce(todayKey) ?: DailySummary(dateKey = todayKey)
+            db.activityDao().upsertDailySummary(existing.copy(prabhupadaLectureWatched = true))
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithText("Lecture ✓").fetchSemanticsNodes().isNotEmpty() &&
+                viewModel.resolveQuickPulsePriorityAction() == QuickPulsePriorityAction.OpenDailyTodo
+        }
+        composeTestRule.onNodeWithTag("pulse_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("daily_todo_tab_screen").assertIsDisplayed()
+
+        org.robolectric.shadows.ShadowToast.reset()
+        composeTestRule.onNodeWithTag("subscreen_priority_glow_dot").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(
+            MSG_ONLY_CURRENT_PRIORITY_REMAINING,
+            org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+        )
+    }
+
+    @Test
+    fun `no-repeat priority cycle visits every pending screen before repeating and handles wrap and mid-cycle completion`() {
+        fun timeAt(hour: Int, minute: Int): Long = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, hour)
+            set(java.util.Calendar.MINUTE, minute)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val morning = timeAt(9, 30)
+        val evening = timeAt(20, 30)
+        val todayKey = com.example.ui.viewmodel.AnalyticsHelper.formatDateKey(evening)
+        val pendingTodo = ChecklistEntry(
+            item = ChecklistItem(id = 1L, title = "Plan tomorrow", createdAtMillis = 0L),
+            isCompleted = false
+        )
+        val partialReading = listOf(
+            ActivitySession(
+                dateKey = todayKey,
+                activityType = "READING",
+                subType = "READING",
+                durationMinutes = 5L,
+                startTimeMillis = evening - 5 * 60_000L,
+                endTimeMillis = evening
+            )
+        )
+        val completedReading = listOf(
+            ActivitySession(
+                dateKey = todayKey,
+                activityType = "READING",
+                subType = "READING",
+                durationMinutes = 30L,
+                startTimeMillis = evening - 30 * 60_000L,
+                endTimeMillis = evening
+            )
+        )
+        val chantingDoneAllElsePending = DailySummary(
+            dateKey = todayKey,
+            chanted16Rounds = true,
+            prabhupadaLectureWatched = false
+        )
+        val allUnchecked = DailySummary(
+            dateKey = todayKey,
+            chanted16Rounds = false,
+            prabhupadaLectureWatched = false
+        )
+
+        // Exact user scenario: Chanting done, starting on Lectures -> Reading -> Daily Todo -> wrap to chooser
+        val step1FromLecture = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = chantingDoneAllElsePending,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = evening,
+            currentScreen = SubScreenKey.LECTURES,
+            visitedScreens = emptySet()
+        )
+        assertEquals(QuickPulsePriorityAction.OpenReading, step1FromLecture.action)
+        assertEquals(setOf(SubScreenKey.LECTURES, SubScreenKey.READING), step1FromLecture.visitedScreens)
+
+        val step2FromReading = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = chantingDoneAllElsePending,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = evening,
+            currentScreen = SubScreenKey.READING,
+            visitedScreens = step1FromLecture.visitedScreens
+        )
+        assertEquals(QuickPulsePriorityAction.OpenDailyTodo, step2FromReading.action)
+        assertEquals(
+            setOf(SubScreenKey.LECTURES, SubScreenKey.READING, SubScreenKey.DAILY_TODO),
+            step2FromReading.visitedScreens
+        )
+
+        val step3WrapFromTodo = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = chantingDoneAllElsePending,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = evening,
+            currentScreen = SubScreenKey.DAILY_TODO,
+            visitedScreens = step2FromReading.visitedScreens
+        )
+        assertEquals(
+            QuickPulsePriorityAction.ChooseReadingOrLecture(todayReadingMinutes = 5L, targetReadingMinutes = 30L),
+            step3WrapFromTodo.action
+        )
+        assertEquals(emptySet<SubScreenKey>(), step3WrapFromTodo.visitedScreens)
+
+        // Morning full cycle: Home -> Chanting -> Chooser (pick Reading) -> Lecture -> Todo -> wrap to Chanting
+        val m1 = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            currentScreen = null,
+            visitedScreens = emptySet()
+        )
+        assertEquals(QuickPulsePriorityAction.OpenChanting, m1.action)
+        assertEquals(setOf(SubScreenKey.CHANTING), m1.visitedScreens)
+
+        val m2 = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            currentScreen = SubScreenKey.CHANTING,
+            visitedScreens = m1.visitedScreens
+        )
+        assertEquals(
+            QuickPulsePriorityAction.ChooseReadingOrLecture(todayReadingMinutes = 5L, targetReadingMinutes = 30L),
+            m2.action
+        )
+        assertEquals(setOf(SubScreenKey.CHANTING), m2.visitedScreens)
+
+        val afterPickReading = m2.visitedScreens + SubScreenKey.READING
+        val m3 = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            currentScreen = SubScreenKey.READING,
+            visitedScreens = afterPickReading
+        )
+        assertEquals(QuickPulsePriorityAction.OpenLecture, m3.action)
+        assertEquals(setOf(SubScreenKey.CHANTING, SubScreenKey.READING, SubScreenKey.LECTURES), m3.visitedScreens)
+
+        val m4 = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            currentScreen = SubScreenKey.LECTURES,
+            visitedScreens = m3.visitedScreens
+        )
+        assertEquals(QuickPulsePriorityAction.OpenDailyTodo, m4.action)
+        assertEquals(
+            setOf(SubScreenKey.CHANTING, SubScreenKey.READING, SubScreenKey.LECTURES, SubScreenKey.DAILY_TODO),
+            m4.visitedScreens
+        )
+
+        val m5Wrap = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            currentScreen = SubScreenKey.DAILY_TODO,
+            visitedScreens = m4.visitedScreens
+        )
+        assertEquals(QuickPulsePriorityAction.OpenChanting, m5Wrap.action)
+        assertEquals(setOf(SubScreenKey.CHANTING), m5Wrap.visitedScreens)
+
+        // Mid-cycle completion: if Reading is completed while on Lectures, next tap jumps straight to Daily Todo
+        val midCycleSkip = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = chantingDoneAllElsePending,
+            sessionsToday = completedReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = evening,
+            currentScreen = SubScreenKey.LECTURES,
+            visitedScreens = emptySet()
+        )
+        assertEquals(QuickPulsePriorityAction.OpenDailyTodo, midCycleSkip.action)
+        assertEquals(setOf(SubScreenKey.LECTURES, SubScreenKey.DAILY_TODO), midCycleSkip.visitedScreens)
+
+        // Non-priority screen (Sleep) picks highest unvisited pending screen
+        val fromSleep = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = chantingDoneAllElsePending,
+            sessionsToday = partialReading,
+            checklistToday = listOf(pendingTodo),
+            targetReadingMinutes = 30L,
+            nowMillis = evening,
+            currentScreen = SubScreenKey.SLEEP,
+            visitedScreens = setOf(SubScreenKey.READING, SubScreenKey.LECTURES)
+        )
+        assertEquals(QuickPulsePriorityAction.OpenDailyTodo, fromSleep.action)
+    }
+
+    @Test
+    fun `custom priority tiers reorder, tie, persist, honor noon cutoff, and highlight top pending todo item`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("sadhana_layout_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = LayoutPreferences(context)
+
+        val defaultTiers = ActivityPriorityOrder.defaultTiers(listOf(10L, 20L))
+        assertEquals(
+            listOf(
+                listOf(PriorityItemKey.Chanting),
+                listOf(PriorityItemKey.Reading, PriorityItemKey.Lecture),
+                listOf(PriorityItemKey.TodoItem(10L), PriorityItemKey.TodoItem(20L))
+            ),
+            defaultTiers
+        )
+
+        // Promote Todo 20 above Chanting using moveItemUp
+        var tiers = ActivityPriorityOrder.moveItemUp(defaultTiers, PriorityItemKey.TodoItem(20L))
+        tiers = ActivityPriorityOrder.moveItemUp(tiers, PriorityItemKey.TodoItem(20L))
+        tiers = ActivityPriorityOrder.moveItemUp(tiers, PriorityItemKey.TodoItem(20L))
+        assertEquals(listOf(PriorityItemKey.TodoItem(20L)), tiers.first())
+
+        // Persist and reload, ensuring deleted todo 10 is pruned and new todo 30 appends at bottom
+        prefs.saveActivityPriorityTiers(tiers)
+        val reloaded = ActivityPriorityOrder.normalizeTiers(
+            savedTiers = prefs.getActivityPriorityTiers()!!,
+            activeTodoIds = listOf(20L, 30L)
+        )
+        assertEquals(listOf(PriorityItemKey.TodoItem(20L)), reloaded.first())
+        assertTrue(reloaded.last().contains(PriorityItemKey.TodoItem(30L)))
+        assertFalse(reloaded.flatten().contains(PriorityItemKey.TodoItem(10L)))
+
+        // Tie Todo 20 with Reading at the top
+        val tiedWithReading = ActivityPriorityOrder.toggleTieWithAbove(
+            listOf(
+                listOf(PriorityItemKey.Reading),
+                listOf(PriorityItemKey.TodoItem(20L)),
+                listOf(PriorityItemKey.Chanting),
+                listOf(PriorityItemKey.Lecture)
+            ),
+            PriorityItemKey.TodoItem(20L)
+        )
+        assertEquals(2, tiedWithReading.first().size)
+
+        val morning = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 9)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val night = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 20)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val todayKey = com.example.ui.viewmodel.AnalyticsHelper.formatDateKey(morning)
+
+        val todo10 = ChecklistEntry(ChecklistItem(id = 10L, title = "Low todo", createdAtMillis = 0L), false)
+        val todo20 = ChecklistEntry(ChecklistItem(id = 20L, title = "Urgent seva", createdAtMillis = 1L), false)
+        val allUnchecked = DailySummary(dateKey = todayKey, chanted16Rounds = false, prabhupadaLectureWatched = false)
+
+        // With Todo 20 at Priority 1, Home opens Daily Todo first and highlights item 20 (NOT item 10)
+        val stepTodoFirst = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = emptyList(),
+            checklistToday = listOf(todo10, todo20),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            priorityTiers = tiers
+        )
+        assertEquals(QuickPulsePriorityAction.OpenDailyTodo, stepTodoFirst.action)
+        assertEquals(20L, stepTodoFirst.highlightedTodoItemId)
+
+        // Next tap from Daily Todo moves to Chanting (morning), then Reading/Lecture chooser without repeating Todo
+        val stepChanting = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = emptyList(),
+            checklistToday = listOf(todo10, todo20),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            currentScreen = SubScreenKey.DAILY_TODO,
+            visitedScreens = stepTodoFirst.visitedScreens,
+            priorityTiers = tiers
+        )
+        assertEquals(QuickPulsePriorityAction.OpenChanting, stepChanting.action)
+
+        // Mixed tie between Reading and Urgent seva -> ChoosePriorityOptions with both
+        val mixedTieAction = DailyTrackerViewModel.resolvePriorityActionFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = emptyList(),
+            checklistToday = listOf(todo10, todo20),
+            targetReadingMinutes = 30L,
+            nowMillis = morning,
+            priorityTiers = listOf(
+                listOf(PriorityItemKey.Reading, PriorityItemKey.TodoItem(20L)),
+                listOf(PriorityItemKey.Chanting),
+                listOf(PriorityItemKey.Lecture),
+                listOf(PriorityItemKey.TodoItem(10L))
+            )
+        )
+        assertTrue(
+            "Expected ChoosePriorityOptions for mixed Reading + Todo tie, got $mixedTieAction",
+            mixedTieAction is QuickPulsePriorityAction.ChoosePriorityOptions
+        )
+        assertEquals(2, (mixedTieAction as QuickPulsePriorityAction.ChoosePriorityOptions).options.size)
+
+        // Noon cutoff still skips Chanting even when Chanting is placed at Priority 1
+        val afterNoonStep = DailyTrackerViewModel.resolvePriorityStepFromData(
+            summaryToday = allUnchecked,
+            sessionsToday = emptyList(),
+            checklistToday = listOf(todo10, todo20),
+            targetReadingMinutes = 30L,
+            nowMillis = night,
+            priorityTiers = listOf(
+                listOf(PriorityItemKey.Chanting),
+                listOf(PriorityItemKey.TodoItem(20L)),
+                listOf(PriorityItemKey.Reading),
+                listOf(PriorityItemKey.Lecture),
+                listOf(PriorityItemKey.TodoItem(10L))
+            )
+        )
+        assertEquals(QuickPulsePriorityAction.OpenDailyTodo, afterNoonStep.action)
+        assertEquals(20L, afterNoonStep.highlightedTodoItemId)
+    }
+
+    @Test
+    @Config(qualifiers = "w420dp-h840dp")
+    fun `Priority Order menu lets user promote a Daily Todo item above Chanting and highlights it on open`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("sadhana_layout_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = LayoutPreferences(context)
+        val repo = TrackerRepository(db.activityDao(), db.bookDao())
+        viewModel.viewModelScope.cancel()
+        viewModel = DailyTrackerViewModel(repo, layoutPreferences = prefs)
+
+        val morning = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 9)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        viewModel.priorityClockMillisProvider = { morning }
+
+        val ids = kotlinx.coroutines.runBlocking {
+            val firstId = db.activityDao().insertChecklistItem(ChecklistItem(title = "Regular task", createdAtMillis = 0L))
+            val urgentId = db.activityDao().insertChecklistItem(ChecklistItem(title = "Urgent seva", createdAtMillis = 1L))
+            firstId to urgentId
+        }
+        val urgentId = ids.second
+        val regularId = ids.first
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 400.dp, height = 780.dp)) {
+                MultiTabTestHost()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Open Priority Order from top-right overflow menu
+        composeTestRule.onNodeWithTag("top_app_bar_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("overflow_menu_priority_item").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activity_priority_dialog").assertIsDisplayed()
+
+        // Promote Urgent seva above Chanting (split from default todo tier -> above Reading/Lecture -> above Chanting)
+        repeat(3) {
+            composeTestRule.onNodeWithTag("priority_up_todo_$urgentId").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+        }
+        composeTestRule.onNodeWithTag("priority_dialog_done_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Red priority dot on Home now opens Daily Todo FIRST and highlights ONLY Urgent seva
+        composeTestRule.onNodeWithTag("pulse_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("daily_todo_tab_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("priority_highlight_badge_$urgentId").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("priority_highlight_badge_$regularId").assertDoesNotExist()
+
+        // Next red dot tap on Daily Todo advances to Chanting (morning 9 AM)
+        composeTestRule.onNodeWithTag("subscreen_priority_glow_dot").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chanted_16_rounds_section_card").performScrollTo().assertIsDisplayed()
+
+        // Return Home, open Priority Order, Reset to default -> red dot now opens Chanting first again
+        composeTestRule.runOnUiThread { onSystemBackTrigger?.invoke() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("top_app_bar_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("overflow_menu_priority_item").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("priority_dialog_reset_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("priority_dialog_done_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("pulse_priority_glow_dot").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chanted_16_rounds_section_card").performScrollTo().assertIsDisplayed()
     }
 }
 

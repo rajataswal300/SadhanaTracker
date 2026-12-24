@@ -2,10 +2,15 @@ package com.example.data.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.data.model.ActivityPriorityOrder
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ConsolidatedShareField
 import com.example.data.model.DailyShareField
 import com.example.data.model.HomeClockSettings
+import com.example.data.model.PriorityExcludedItems
+import com.example.data.model.PriorityItemKey
+import com.example.data.model.PrioritySkipRule
+import com.example.data.model.PrioritySkipRules
 import com.example.data.model.QuickPulsePosition
 import com.example.data.model.SectionType
 import com.example.data.model.SubScreenAlignment
@@ -39,6 +44,14 @@ class LayoutPreferences(context: Context) {
         private const val KEY_HOME_CLOCK_SHOW_SECONDS = "key_home_clock_show_seconds"
         private const val KEY_HOME_CLOCK_CUSTOM_COLOR = "key_home_clock_custom_color"
         private const val KEY_HOME_CLOCK_FONT_SCALE = "key_home_clock_font_scale"
+        private const val KEY_HOME_MOON_PHASE_ENABLED = "key_home_moon_phase_enabled"
+        private const val KEY_READING_DIM_BRIGHTNESS = "key_reading_dim_brightness"
+        private const val KEY_ACTIVITY_PRIORITY_ORDER = "key_activity_priority_order"
+        private const val KEY_PRIORITY_SKIP_RULES = "key_priority_skip_rules"
+        private const val KEY_PRIORITY_EXCLUDED_ITEMS = "key_priority_excluded_items"
+        const val MIN_READING_DIM_BRIGHTNESS = 0.01f
+        const val DEFAULT_READING_DIM_BRIGHTNESS = 0.05f
+        const val MAX_READING_DIM_BRIGHTNESS = 0.45f
     }
 
     fun getSelectedBookId(): Long? {
@@ -275,6 +288,71 @@ class LayoutPreferences(context: Context) {
             editor.remove(KEY_HOME_CLOCK_CUSTOM_COLOR)
         }
         editor.apply()
+    }
+
+    fun isHomeMoonPhaseEnabled(): Boolean {
+        return prefs.getBoolean(KEY_HOME_MOON_PHASE_ENABLED, true)
+    }
+
+    fun saveHomeMoonPhaseEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HOME_MOON_PHASE_ENABLED, enabled).apply()
+    }
+
+    fun getReadingDimBrightness(): Float {
+        return prefs.getFloat(KEY_READING_DIM_BRIGHTNESS, DEFAULT_READING_DIM_BRIGHTNESS)
+            .coerceIn(MIN_READING_DIM_BRIGHTNESS, MAX_READING_DIM_BRIGHTNESS)
+    }
+
+    fun saveReadingDimBrightness(brightness: Float) {
+        val clamped = brightness.coerceIn(MIN_READING_DIM_BRIGHTNESS, MAX_READING_DIM_BRIGHTNESS)
+        prefs.edit().putFloat(KEY_READING_DIM_BRIGHTNESS, clamped).apply()
+    }
+
+    fun getActivityPriorityTiers(): List<List<PriorityItemKey>>? {
+        return ActivityPriorityOrder.deserialize(
+            prefs.getString(KEY_ACTIVITY_PRIORITY_ORDER, null)
+        )
+    }
+
+    fun saveActivityPriorityTiers(tiers: List<List<PriorityItemKey>>) {
+        val serialized = ActivityPriorityOrder.serialize(tiers)
+        prefs.edit().putString(KEY_ACTIVITY_PRIORITY_ORDER, serialized).apply()
+    }
+
+    fun clearActivityPriorityTiers() {
+        prefs.edit().remove(KEY_ACTIVITY_PRIORITY_ORDER).apply()
+    }
+
+    fun getPrioritySkipRules(): Map<PriorityItemKey, PrioritySkipRule>? {
+        return PrioritySkipRules.deserialize(
+            prefs.getString(KEY_PRIORITY_SKIP_RULES, null)
+        )
+    }
+
+    fun savePrioritySkipRules(rules: Map<PriorityItemKey, PrioritySkipRule>) {
+        prefs.edit()
+            .putString(KEY_PRIORITY_SKIP_RULES, PrioritySkipRules.serialize(rules))
+            .apply()
+    }
+
+    fun clearPrioritySkipRules() {
+        prefs.edit().remove(KEY_PRIORITY_SKIP_RULES).apply()
+    }
+
+    fun getExcludedPriorityItems(): Set<PriorityItemKey> {
+        return PriorityExcludedItems.deserialize(
+            prefs.getString(KEY_PRIORITY_EXCLUDED_ITEMS, null)
+        )
+    }
+
+    fun saveExcludedPriorityItems(items: Set<PriorityItemKey>) {
+        prefs.edit()
+            .putString(KEY_PRIORITY_EXCLUDED_ITEMS, PriorityExcludedItems.serialize(items))
+            .apply()
+    }
+
+    fun clearExcludedPriorityItems() {
+        prefs.edit().remove(KEY_PRIORITY_EXCLUDED_ITEMS).apply()
     }
 
     fun getDismissedMissedSleepDates(): Set<String> {

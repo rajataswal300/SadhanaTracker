@@ -52,7 +52,8 @@ fun MayaTabScreen(
     activeSessions: List<ActivitySession>,
     dailySummary: DailySummary?,
     onNavigateToNotes: () -> Unit = {},
-    onOpenAccountSheet: (() -> Unit)? = null
+    onOpenAccountSheet: (() -> Unit)? = null,
+    onTriggerPriorityAction: (() -> Unit)? = null
 ) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val mayaPlaylists by viewModel.mayaPlaylists.collectAsStateWithLifecycle()
@@ -85,6 +86,7 @@ fun MayaTabScreen(
         isTrendsExpanded = isTrendsExpanded,
         onCycleAlignment = { viewModel.cycleSubScreenAlignment(SubScreenKey.MAYA) },
         screenTestTag = "maya_tab_screen",
+        onTriggerPriorityAction = onTriggerPriorityAction,
         scrollState = scrollState
     ) {
             DailyContextHeader(

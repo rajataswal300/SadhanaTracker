@@ -2611,4 +2611,40 @@ class ExampleRobolectricTest {
         vm1.viewModelScope.cancel()
         vm2.viewModelScope.cancel()
     }
+
+    @Test
+    fun `ReadingDimBrightness persists and clamps across LayoutPreferences and DailyTrackerViewModel`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("sadhana_layout_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = com.example.data.prefs.LayoutPreferences(context)
+
+        assertEquals(
+            com.example.data.prefs.LayoutPreferences.DEFAULT_READING_DIM_BRIGHTNESS,
+            prefs.getReadingDimBrightness(),
+            0.001f
+        )
+
+        val vm1 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertEquals(
+            com.example.data.prefs.LayoutPreferences.DEFAULT_READING_DIM_BRIGHTNESS,
+            vm1.readingDimBrightness.value,
+            0.001f
+        )
+
+        // Clamps out-of-range values
+        vm1.setReadingDimBrightness(0.0f)
+        assertEquals(com.example.data.prefs.LayoutPreferences.MIN_READING_DIM_BRIGHTNESS, vm1.readingDimBrightness.value, 0.001f)
+        vm1.setReadingDimBrightness(0.99f)
+        assertEquals(com.example.data.prefs.LayoutPreferences.MAX_READING_DIM_BRIGHTNESS, vm1.readingDimBrightness.value, 0.001f)
+
+        // Persists valid level
+        vm1.setReadingDimBrightness(0.18f)
+        assertEquals(0.18f, prefs.getReadingDimBrightness(), 0.001f)
+
+        val vm2 = com.example.ui.viewmodel.DailyTrackerViewModel(repository, prefs)
+        assertEquals(0.18f, vm2.readingDimBrightness.value, 0.001f)
+
+        vm1.viewModelScope.cancel()
+        vm2.viewModelScope.cancel()
+    }
 }

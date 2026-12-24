@@ -75,14 +75,19 @@ import com.example.data.model.ChecklistEntry
 import com.example.data.model.DailyShareField
 import com.example.data.model.DailySummary
 import com.example.data.model.HomeClockSettings
+import com.example.data.model.MoonPhaseCalculator
 import com.example.data.model.QuickPulsePosition
 import com.example.ui.components.DailyContextHeader
 import com.example.ui.components.GlowingDotButton
 import com.example.ui.components.HomeDigitalClock
+import com.example.ui.components.MoonPhaseDetailsDialog
+import com.example.ui.components.MoonPhaseDisc
 import com.example.ui.components.PastDaySummaryView
+import com.example.ui.components.ReadingOrLecturePriorityDialog
 import com.example.ui.components.ShareFieldOption
 import com.example.ui.components.ShareReportDialog
 import com.example.ui.components.TimerHelpers
+import com.example.ui.components.dispatchQuickPulsePriorityAction
 import com.example.ui.theme.chantingAccentColor
 import com.example.ui.theme.dailyTodoAccentColor
 import com.example.ui.theme.lectureAccentColor
@@ -110,9 +115,11 @@ fun DailyTrackerScreen(
     onNavigateToNotes: () -> Unit = {},
     onOpenRetroactiveSleep: ((String) -> Unit)? = null,
     onOpenRetroactiveNap: ((String) -> Unit)? = null,
-    onOpenAccountSheet: (() -> Unit)? = null
+    onOpenAccountSheet: (() -> Unit)? = null,
+    onTriggerPriorityAction: (() -> Unit)? = null
 ) {
     var showShareDialog by remember { mutableStateOf(false) }
+    var showMoonPhaseDialog by remember { mutableStateOf(false) }
     var pendingReadingOrLectureChoice by remember {
         mutableStateOf<QuickPulsePriorityAction.ChooseReadingOrLecture?>(null)
     }
@@ -123,6 +130,10 @@ fun DailyTrackerScreen(
     val quickPulsePosition by viewModel.quickPulsePosition.collectAsStateWithLifecycle()
     val twoWeekReadingTargetMinutes by viewModel.twoWeekReadingTargetMinutes.collectAsStateWithLifecycle()
     val homeClockSettings by viewModel.homeClockSettings.collectAsStateWithLifecycle()
+    val isHomeMoonPhaseEnabled by viewModel.isHomeMoonPhaseEnabled.collectAsStateWithLifecycle()
+    val todayMoonPhaseInfo = remember(selectedDateKey, isHomeMoonPhaseEnabled) {
+        MoonPhaseCalculator.calculate(System.currentTimeMillis())
+    }
 
     val context = LocalContext.current
     val activeSleepSession = remember(activeSessions) { activeSessions.find { it.activityType == "SLEEP" } }
@@ -190,28 +201,26 @@ fun DailyTrackerScreen(
                         position = quickPulsePosition,
                         clockTimeFlow = viewModel.homeClockTimeMillis,
                         homeClockSettings = homeClockSettings,
+                        isMoonPhaseEnabled = isHomeMoonPhaseEnabled,
+                        moonPhaseInfo = todayMoonPhaseInfo,
+                        onOpenMoonPhaseDetails = { showMoonPhaseDialog = true },
                         isCompact = isCompactHeight,
                         expandVertically = useBoundedTodayLayout,
                         onCyclePosition = { viewModel.cycleQuickPulsePosition() },
                         onTriggerPriorityAction = {
-                            val _unusedTarget = twoWeekReadingTargetMinutes
-                            when (val action = viewModel.resolveQuickPulsePriorityAction()) {
-                                QuickPulsePriorityAction.OpenChanting ->
-                                    onNavigateToSadhana(SadhanaSubFilter.CHANTING)
-                                QuickPulsePriorityAction.OpenReading ->
-                                    onNavigateToSadhana(SadhanaSubFilter.READING)
-                                QuickPulsePriorityAction.OpenLecture ->
-                                    onNavigateToSadhana(SadhanaSubFilter.LECTURES)
-                                is QuickPulsePriorityAction.ChooseReadingOrLecture ->
-                                    pendingReadingOrLectureChoice = action
-                                QuickPulsePriorityAction.OpenDailyTodo ->
-                                    onNavigateToDailyTodo()
-                                QuickPulsePriorityAction.AllCompleted ->
-                                    Toast.makeText(
-                                        context,
-                                        "All priority sadhana tasks completed for today",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                            if (onTriggerPriorityAction != null) {
+                                onTriggerPriorityAction()
+                            } else {
+                                val _unusedTarget = twoWeekReadingTargetMinutes
+                                dispatchQuickPulsePriorityAction(
+                                    context = context,
+                                    action = viewModel.resolveQuickPulsePriorityAction(),
+                                    onNavigateToSadhana = onNavigateToSadhana,
+                                    onNavigateToDailyTodo = onNavigateToDailyTodo,
+                                    onShowReadingOrLectureDialog = { choice ->
+                                        pendingReadingOrLectureChoice = choice
+                                    }
+                                )
                             }
                         },
                         onNavigateToSleep = onNavigateToSleep,
@@ -339,85 +348,16 @@ fun DailyTrackerScreen(
             onDismiss = { pendingReadingOrLectureChoice = null }
         )
     }
-}
 
-@Composable
-private fun ReadingOrLecturePriorityDialog(
-    todayReadingMinutes: Long,
-    targetReadingMinutes: Long,
-    onChooseReading: () -> Unit,
-    onChooseLecture: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.testTag("reading_or_lecture_priority_dialog"),
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onChooseReading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .testTag("priority_choice_reading_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MenuBook,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Book Reading",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Today: ${TimerHelpers.formatMinutes(todayReadingMinutes)} / Target: ${TimerHelpers.formatMinutes(targetReadingMinutes)} avg",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                FilledTonalButton(
-                    onClick = onChooseLecture,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .testTag("priority_choice_lecture_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Headphones,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Prabhupada Lectures",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("priority_choice_dismiss_button")
-            ) {
-                Text("Cancel")
-            }
+    if (showMoonPhaseDialog) {
+        val freshMoonPhaseInfo = remember(selectedDateKey, showMoonPhaseDialog) {
+            MoonPhaseCalculator.calculate(System.currentTimeMillis())
         }
-    )
+        MoonPhaseDetailsDialog(
+            phaseInfo = freshMoonPhaseInfo,
+            onDismiss = { showMoonPhaseDialog = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -431,6 +371,9 @@ private fun DailyPulseOverviewCard(
     position: QuickPulsePosition,
     clockTimeFlow: StateFlow<Long>,
     homeClockSettings: HomeClockSettings,
+    isMoonPhaseEnabled: Boolean,
+    moonPhaseInfo: com.example.data.model.MoonPhaseInfo,
+    onOpenMoonPhaseDetails: () -> Unit,
     isCompact: Boolean,
     expandVertically: Boolean,
     onCyclePosition: () -> Unit,
@@ -503,20 +446,42 @@ private fun DailyPulseOverviewCard(
                 ),
             verticalArrangement = Arrangement.spacedBy(innerGap)
         ) {
-            if (homeClockSettings.isEnabled && !expandVertically) {
+            if ((homeClockSettings.isEnabled || isMoonPhaseEnabled) && !expandVertically) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 4.dp)
                 ) {
-                    HomeDigitalClock(
-                        clockTimeFlow = clockTimeFlow,
-                        maxWidth = maxWidth,
-                        maxHeight = 64.dp,
-                        showSeconds = homeClockSettings.showSeconds,
-                        customColorArgb = homeClockSettings.customColorArgb,
-                        fontScale = homeClockSettings.fontScale
-                    )
+                    val rowMaxWidth = maxWidth
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isMoonPhaseEnabled) {
+                            MoonPhaseDisc(
+                                phaseInfo = moonPhaseInfo,
+                                size = if (homeClockSettings.isEnabled) 54.dp else 72.dp,
+                                onClick = onOpenMoonPhaseDetails
+                            )
+                        }
+                        if (homeClockSettings.isEnabled) {
+                            val clockMaxWidth = if (isMoonPhaseEnabled) {
+                                (rowMaxWidth - 78.dp).coerceAtLeast(120.dp)
+                            } else {
+                                rowMaxWidth
+                            }
+                            HomeDigitalClock(
+                                clockTimeFlow = clockTimeFlow,
+                                maxWidth = clockMaxWidth,
+                                maxHeight = 64.dp,
+                                showSeconds = homeClockSettings.showSeconds,
+                                customColorArgb = homeClockSettings.customColorArgb,
+                                fontScale = homeClockSettings.fontScale,
+                                modifier = if (isMoonPhaseEnabled) Modifier.weight(1f, fill = false) else Modifier
+                            )
+                        }
+                    }
                 }
             }
 
@@ -541,7 +506,7 @@ private fun DailyPulseOverviewCard(
                     maxHeight * 0.45f
                 }
 
-                if (homeClockSettings.isEnabled && expandVertically && openGapDp >= 48.dp) {
+                if (expandVertically && (homeClockSettings.isEnabled || isMoonPhaseEnabled) && openGapDp >= 48.dp) {
                     Box(
                         modifier = Modifier
                             .align(if (pillsAtTop) Alignment.BottomCenter else Alignment.TopCenter)
@@ -549,14 +514,77 @@ private fun DailyPulseOverviewCard(
                             .height(openGapDp),
                         contentAlignment = Alignment.Center
                     ) {
-                        HomeDigitalClock(
-                            clockTimeFlow = clockTimeFlow,
-                            maxWidth = canvasMaxWidth,
-                            maxHeight = openGapDp,
-                            showSeconds = homeClockSettings.showSeconds,
-                            customColorArgb = homeClockSettings.customColorArgb,
-                            fontScale = homeClockSettings.fontScale
-                        )
+                        when {
+                            isMoonPhaseEnabled && homeClockSettings.isEnabled -> {
+                                if (openGapDp >= 156.dp) {
+                                    val moonSize = minOf(canvasMaxWidth * 0.28f, openGapDp * 0.42f)
+                                        .coerceIn(56.dp, 118.dp)
+                                    val clockHeight = (openGapDp - moonSize * 1.18f - 10.dp)
+                                        .coerceAtLeast(44.dp)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
+                                    ) {
+                                        MoonPhaseDisc(
+                                            phaseInfo = moonPhaseInfo,
+                                            size = moonSize,
+                                            onClick = onOpenMoonPhaseDetails
+                                        )
+                                        HomeDigitalClock(
+                                            clockTimeFlow = clockTimeFlow,
+                                            maxWidth = canvasMaxWidth,
+                                            maxHeight = clockHeight,
+                                            showSeconds = homeClockSettings.showSeconds,
+                                            customColorArgb = homeClockSettings.customColorArgb,
+                                            fontScale = homeClockSettings.fontScale
+                                        )
+                                    }
+                                } else {
+                                    val moonSize = minOf(openGapDp * 0.66f, 64.dp).coerceAtLeast(48.dp)
+                                    val clockMaxWidth = (canvasMaxWidth - moonSize * 1.18f - 16.dp)
+                                        .coerceAtLeast(120.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        MoonPhaseDisc(
+                                            phaseInfo = moonPhaseInfo,
+                                            size = moonSize,
+                                            onClick = onOpenMoonPhaseDetails
+                                        )
+                                        HomeDigitalClock(
+                                            clockTimeFlow = clockTimeFlow,
+                                            maxWidth = clockMaxWidth,
+                                            maxHeight = openGapDp,
+                                            showSeconds = homeClockSettings.showSeconds,
+                                            customColorArgb = homeClockSettings.customColorArgb,
+                                            fontScale = homeClockSettings.fontScale,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                }
+                            }
+                            isMoonPhaseEnabled -> {
+                                val moonSize = minOf(canvasMaxWidth * 0.42f, openGapDp * 0.68f)
+                                    .coerceIn(56.dp, 168.dp)
+                                MoonPhaseDisc(
+                                    phaseInfo = moonPhaseInfo,
+                                    size = moonSize,
+                                    onClick = onOpenMoonPhaseDetails
+                                )
+                            }
+                            else -> {
+                                HomeDigitalClock(
+                                    clockTimeFlow = clockTimeFlow,
+                                    maxWidth = canvasMaxWidth,
+                                    maxHeight = openGapDp,
+                                    showSeconds = homeClockSettings.showSeconds,
+                                    customColorArgb = homeClockSettings.customColorArgb,
+                                    fontScale = homeClockSettings.fontScale
+                                )
+                            }
+                        }
                     }
                 }
 

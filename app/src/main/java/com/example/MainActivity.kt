@@ -41,9 +41,11 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -89,16 +91,23 @@ import com.example.data.firestore.FirestoreSyncRepository
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ConsolidatedShareField
 import com.example.data.model.DailyShareField
+import com.example.data.model.SubScreenKey
 import com.example.data.repository.TrackerRepository
 import com.example.ui.screens.NapAlarmLockScreenContent
 import com.example.ui.components.AccountSyncSheet
+import com.example.ui.components.ActivityPriorityDialog
 import com.example.ui.components.AppThemePickerDialog
 import com.example.ui.components.AwarenessSettingsSheet
 import com.example.ui.components.HomeClockSettingsDialog
+import com.example.ui.components.MultiPriorityChoiceDialog
+import com.example.ui.components.ReadingOrLecturePriorityDialog
 import com.example.ui.components.RetroactiveNapDialog
 import com.example.ui.components.RetroactiveSleepDialog
 import com.example.ui.components.ShareFieldOption
 import com.example.ui.components.ShareReportDialog
+import com.example.ui.components.dispatchQuickPulsePriorityAction
+import com.example.ui.viewmodel.PriorityChoiceOption
+import com.example.ui.viewmodel.QuickPulsePriorityAction
 import com.example.ui.screens.DailyTodoTabScreen
 import com.example.ui.screens.DailyTrackerScreen
 import com.example.ui.screens.MayaTabScreen
@@ -109,6 +118,7 @@ import com.example.ui.screens.SadhanaTabScreen
 import com.example.ui.screens.SleepTabScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.applyEdgeToEdgeTheme
+import com.example.ui.theme.resolveDarkTheme
 import com.example.ui.theme.resolveDarkThemeNonComposable
 import com.example.ui.viewmodel.DailyTrackerViewModel
 import kotlinx.coroutines.launch
@@ -158,7 +168,13 @@ class MainActivity : ComponentActivity() {
         hideSystemStatusBar()
         setContent {
             var activeThemeMode by remember { mutableStateOf(initialThemeMode) }
-            MyApplicationTheme(themeMode = activeThemeMode) {
+            var isReadingDimActive by remember { mutableStateOf(false) }
+            val isDarkBase = resolveDarkTheme(activeThemeMode)
+            MyApplicationTheme(
+                themeMode = activeThemeMode,
+                darkTheme = isDarkBase,
+                systemBarsDark = isDarkBase || isReadingDimActive
+            ) {
                 MainApp(
                     initialShowRetroactiveSleep = intent?.getBooleanExtra(EXTRA_SHOW_RETROACTIVE_SLEEP, false) ?: false,
                     initialRetroactiveDateKey = intent?.getStringExtra(EXTRA_RETROACTIVE_DATE_KEY) ?: "",
@@ -167,7 +183,9 @@ class MainActivity : ComponentActivity() {
                     onConsumeExternalOpenSleepTab = { openSleepTabTrigger = false },
                     externalEditStaleNapSessionId = editStaleNapSessionIdTrigger,
                     onConsumeExternalEditStaleNapSessionId = { editStaleNapSessionIdTrigger = null },
-                    onThemeModeChanged = { activeThemeMode = it }
+                    onThemeModeChanged = { activeThemeMode = it },
+                    isReadingDimActive = isReadingDimActive,
+                    onReadingDimActiveChanged = { isReadingDimActive = it }
                 )
             }
         }
@@ -255,7 +273,9 @@ fun MainApp(
     onConsumeExternalOpenSleepTab: () -> Unit = {},
     externalEditStaleNapSessionId: Long? = null,
     onConsumeExternalEditStaleNapSessionId: () -> Unit = {},
-    onThemeModeChanged: (AppThemeMode) -> Unit = {}
+    onThemeModeChanged: (AppThemeMode) -> Unit = {},
+    isReadingDimActive: Boolean = false,
+    onReadingDimActiveChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val database = remember { AppDatabase.getInstance(context) }
@@ -325,6 +345,68 @@ fun MainApp(
     var showAwarenessSheet by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showHomeClockDialog by remember { mutableStateOf(false) }
+    var showPriorityDialog by remember { mutableStateOf(false) }
+    var pendingReadingOrLectureChoice by remember {
+        mutableStateOf<QuickPulsePriorityAction.ChooseReadingOrLecture?>(null)
+    }
+    var pendingMultiPriorityChoice by remember {
+        mutableStateOf<QuickPulsePriorityAction.ChoosePriorityOptions?>(null)
+    }
+    var highlightedTodoItemId by remember { mutableStateOf<Long?>(null) }
+    var visitedPriorityScreens by remember { mutableStateOf<Set<SubScreenKey>>(emptySet()) }
+    var pendingChoiceBaseVisited by remember { mutableStateOf<Set<SubScreenKey>>(emptySet()) }
+
+    val navigateToSadhana: (SadhanaSubFilter) -> Unit = { filter ->
+        showAnalyticsScreen = false
+        showNotesScreen = false
+        showDailyTodoScreen = false
+        showSleepScreen = false
+        showMayaScreen = false
+        highlightedTodoItemId = null
+        activeSadhanaTopic = filter
+    }
+    val navigateToDailyTodo: (Long?) -> Unit = { highlightId ->
+        showAnalyticsScreen = false
+        showNotesScreen = false
+        showSleepScreen = false
+        showMayaScreen = false
+        activeSadhanaTopic = null
+        highlightedTodoItemId = highlightId
+        showDailyTodoScreen = true
+    }
+    val triggerPriorityNavigation: (SubScreenKey?) -> Unit = { currentScreen ->
+        val step = viewModel.resolveQuickPulsePriorityStep(
+            currentScreen = currentScreen,
+            visitedScreens = visitedPriorityScreens
+        )
+        when (step.action) {
+            is QuickPulsePriorityAction.ChooseReadingOrLecture,
+            is QuickPulsePriorityAction.ChoosePriorityOptions -> {
+                pendingChoiceBaseVisited = step.visitedScreens
+            }
+            QuickPulsePriorityAction.OnlyCurrentRemaining -> {
+                visitedPriorityScreens = step.visitedScreens
+                if (currentScreen == SubScreenKey.DAILY_TODO) {
+                    highlightedTodoItemId = step.highlightedTodoItemId
+                }
+            }
+            else -> {
+                visitedPriorityScreens = step.visitedScreens
+            }
+        }
+        dispatchQuickPulsePriorityAction(
+            context = context,
+            action = step.action,
+            onNavigateToSadhana = navigateToSadhana,
+            onNavigateToDailyTodo = { navigateToDailyTodo(step.highlightedTodoItemId) },
+            onShowReadingOrLectureDialog = { choice ->
+                pendingReadingOrLectureChoice = choice
+            },
+            onShowMultiPriorityDialog = { choice ->
+                pendingMultiPriorityChoice = choice
+            }
+        )
+    }
 
     var showRetroactiveSleepDialog by remember { mutableStateOf(initialShowRetroactiveSleep) }
     var retroactiveDateKey by remember { mutableStateOf(initialRetroactiveDateKey) }
@@ -333,6 +415,7 @@ fun MainApp(
 
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val homeClockSettings by viewModel.homeClockSettings.collectAsStateWithLifecycle()
+    val isHomeMoonPhaseEnabled by viewModel.isHomeMoonPhaseEnabled.collectAsStateWithLifecycle()
     LaunchedEffect(themeMode) {
         onThemeModeChanged(themeMode)
     }
@@ -354,6 +437,14 @@ fun MainApp(
 
     val hasActiveSubScreen = showNotesScreen || showDailyTodoScreen || showSleepScreen ||
         showMayaScreen || activeSadhanaTopic != null || showAnalyticsScreen || isViewingPastHistory
+
+    LaunchedEffect(hasActiveSubScreen) {
+        if (!hasActiveSubScreen) {
+            visitedPriorityScreens = emptySet()
+            pendingChoiceBaseVisited = emptySet()
+            highlightedTodoItemId = null
+        }
+    }
 
     BackHandler(
         enabled = hasActiveSubScreen
@@ -385,7 +476,7 @@ fun MainApp(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = if (isReadingDimActive) Color(0xFF070605) else MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.navigationBars.union(
             WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
         ),
@@ -562,6 +653,22 @@ fun MainApp(
                         )
 
                         DropdownMenuItem(
+                            text = { Text("Priority Order") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.SwapVert,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                showPriorityDialog = true
+                            },
+                            modifier = Modifier.testTag("overflow_menu_priority_item")
+                        )
+
+                        DropdownMenuItem(
                             text = {
                                 Text(
                                     text = accountLabel,
@@ -628,6 +735,30 @@ fun MainApp(
                         )
 
                         DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isHomeMoonPhaseEnabled) {
+                                        "Moon Phase: On"
+                                    } else {
+                                        "Moon Phase: Off"
+                                    }
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.NightsStay,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.toggleHomeMoonPhaseEnabled()
+                            },
+                            modifier = Modifier.testTag("overflow_menu_moon_phase_item")
+                        )
+
+                        DropdownMenuItem(
                             text = { Text("Share Report") },
                             leadingIcon = {
                                 Icon(
@@ -671,6 +802,9 @@ fun MainApp(
                     dailySummary = daySummary,
                     onOpenAccountSheet = {
                         showAccountSheet = true
+                    },
+                    onTriggerPriorityAction = {
+                        triggerPriorityNavigation(SubScreenKey.NOTES)
                     }
                 )
             } else if (showDailyTodoScreen) {
@@ -681,7 +815,11 @@ fun MainApp(
                     checklistEntries = checklistEntries,
                     onOpenAccountSheet = {
                         showAccountSheet = true
-                    }
+                    },
+                    onTriggerPriorityAction = {
+                        triggerPriorityNavigation(SubScreenKey.DAILY_TODO)
+                    },
+                    highlightedTodoItemId = highlightedTodoItemId
                 )
             } else if (showSleepScreen) {
                 SleepTabScreen(
@@ -702,7 +840,10 @@ fun MainApp(
                         showAccountSheet = true
                     },
                     initialEditNapSessionId = externalEditStaleNapSessionId,
-                    onConsumeInitialEditNapSession = onConsumeExternalEditStaleNapSessionId
+                    onConsumeInitialEditNapSession = onConsumeExternalEditStaleNapSessionId,
+                    onTriggerPriorityAction = {
+                        triggerPriorityNavigation(SubScreenKey.SLEEP)
+                    }
                 )
             } else if (showMayaScreen) {
                 MayaTabScreen(
@@ -715,18 +856,31 @@ fun MainApp(
                     },
                     onOpenAccountSheet = {
                         showAccountSheet = true
+                    },
+                    onTriggerPriorityAction = {
+                        triggerPriorityNavigation(SubScreenKey.MAYA)
                     }
                 )
             } else if (activeSadhanaTopic != null) {
+                val currentSadhanaFilter = activeSadhanaTopic!!
+                val currentSadhanaKey = when (currentSadhanaFilter) {
+                    SadhanaSubFilter.CHANTING -> SubScreenKey.CHANTING
+                    SadhanaSubFilter.READING -> SubScreenKey.READING
+                    SadhanaSubFilter.LECTURES -> SubScreenKey.LECTURES
+                }
                 SadhanaTabScreen(
                     viewModel = viewModel,
                     selectedDateKey = selectedDateKey,
                     sessions = daySessions,
                     activeSessions = activeSessions,
                     dailySummary = daySummary,
-                    activeSubFilter = activeSadhanaTopic!!,
+                    activeSubFilter = currentSadhanaFilter,
                     onOpenAccountSheet = {
                         showAccountSheet = true
+                    },
+                    onReadingDimActiveChanged = onReadingDimActiveChanged,
+                    onTriggerPriorityAction = {
+                        triggerPriorityNavigation(currentSadhanaKey)
                     }
                 )
             } else if (showAnalyticsScreen) {
@@ -747,14 +901,7 @@ fun MainApp(
                         activeSadhanaTopic = null
                         showSleepScreen = true
                     },
-                    onNavigateToSadhana = { filter ->
-                        showAnalyticsScreen = false
-                        showNotesScreen = false
-                        showDailyTodoScreen = false
-                        showSleepScreen = false
-                        showMayaScreen = false
-                        activeSadhanaTopic = filter
-                    },
+                    onNavigateToSadhana = navigateToSadhana,
                     onNavigateToMaya = {
                         showAnalyticsScreen = false
                         showNotesScreen = false
@@ -763,14 +910,7 @@ fun MainApp(
                         activeSadhanaTopic = null
                         showMayaScreen = true
                     },
-                    onNavigateToDailyTodo = {
-                        showAnalyticsScreen = false
-                        showNotesScreen = false
-                        showSleepScreen = false
-                        showMayaScreen = false
-                        activeSadhanaTopic = null
-                        showDailyTodoScreen = true
-                    },
+                    onNavigateToDailyTodo = { navigateToDailyTodo(null) },
                     onNavigateToNotes = {
                         showAnalyticsScreen = false
                         showDailyTodoScreen = false
@@ -789,6 +929,9 @@ fun MainApp(
                     },
                     onOpenAccountSheet = {
                         showAccountSheet = true
+                    },
+                    onTriggerPriorityAction = {
+                        triggerPriorityNavigation(null)
                     }
                 )
             }
@@ -987,5 +1130,74 @@ fun MainApp(
                 }
             )
         }
+    }
+
+    pendingReadingOrLectureChoice?.let { tieChoice ->
+        ReadingOrLecturePriorityDialog(
+            todayReadingMinutes = tieChoice.todayReadingMinutes,
+            targetReadingMinutes = tieChoice.targetReadingMinutes,
+            onChooseReading = {
+                pendingReadingOrLectureChoice = null
+                visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.READING
+                navigateToSadhana(SadhanaSubFilter.READING)
+            },
+            onChooseLecture = {
+                pendingReadingOrLectureChoice = null
+                visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.LECTURES
+                navigateToSadhana(SadhanaSubFilter.LECTURES)
+            },
+            onDismiss = { pendingReadingOrLectureChoice = null }
+        )
+    }
+
+    pendingMultiPriorityChoice?.let { multiChoice ->
+        MultiPriorityChoiceDialog(
+            options = multiChoice.options,
+            onSelectOption = { option ->
+                pendingMultiPriorityChoice = null
+                when (option) {
+                    PriorityChoiceOption.Chanting -> {
+                        visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.CHANTING
+                        navigateToSadhana(SadhanaSubFilter.CHANTING)
+                    }
+                    is PriorityChoiceOption.Reading -> {
+                        visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.READING
+                        navigateToSadhana(SadhanaSubFilter.READING)
+                    }
+                    PriorityChoiceOption.Lecture -> {
+                        visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.LECTURES
+                        navigateToSadhana(SadhanaSubFilter.LECTURES)
+                    }
+                    is PriorityChoiceOption.TodoItem -> {
+                        visitedPriorityScreens = pendingChoiceBaseVisited + SubScreenKey.DAILY_TODO
+                        navigateToDailyTodo(option.itemId)
+                    }
+                }
+            },
+            onDismiss = { pendingMultiPriorityChoice = null }
+        )
+    }
+
+    if (showPriorityDialog) {
+        val priorityTiers by viewModel.activityPriorityTiers.collectAsStateWithLifecycle()
+        val prioritySkipRules by viewModel.prioritySkipRules.collectAsStateWithLifecycle()
+        val excludedPriorityItems by viewModel.excludedPriorityItems.collectAsStateWithLifecycle()
+        val checklistItems by viewModel.allChecklistItems.collectAsStateWithLifecycle()
+        ActivityPriorityDialog(
+            tiers = priorityTiers,
+            checklistItems = checklistItems,
+            skipRules = prioritySkipRules,
+            excludedItems = excludedPriorityItems,
+            onMoveUp = { viewModel.movePriorityItemUp(it) },
+            onMoveDown = { viewModel.movePriorityItemDown(it) },
+            onToggleTieWithAbove = { viewModel.togglePriorityTieWithAbove(it) },
+            onUpdateSkipRule = { key, rule -> viewModel.updatePrioritySkipRule(key, rule) },
+            onUpdateItemSettings = { key, included, rule ->
+                viewModel.updatePriorityItemSettings(key, included, rule)
+            },
+            onRestoreItem = { viewModel.restorePriorityItem(it) },
+            onResetDefaults = { viewModel.resetActivityPriorityTiers() },
+            onDismiss = { showPriorityDialog = false }
+        )
     }
 }

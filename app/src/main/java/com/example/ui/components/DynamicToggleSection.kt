@@ -66,7 +66,8 @@ fun DynamicToggleSection(
     onEditTitle: (itemId: Long, newTitle: String) -> Unit,
     onDeleteItem: (itemId: Long) -> Unit,
     isCurrentDay: Boolean = true,
-    onOpenReorder: (() -> Unit)? = null
+    onOpenReorder: (() -> Unit)? = null,
+    highlightedItemId: Long? = null
 ) {
     val haptics = rememberSadhanaHaptics()
     var showAddDialog by remember { mutableStateOf(false) }
@@ -174,23 +175,29 @@ fun DynamicToggleSection(
                         val isChecked = entry.isCompleted
 
                         val doneAccent = lectureAccentColor()
+                        val isPriorityHighlighted = isCurrentDay && !isChecked && highlightedItemId == item.id
+                        val priorityHighlightColor = MaterialTheme.colorScheme.primary
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("toggle_card_${item.id}"),
                             shape = RoundedCornerShape(14.dp),
-                            border = if (isAppInDarkTheme()) {
-                                if (isChecked) BorderStroke(1.dp, doneAccent.copy(alpha = 0.7f))
-                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                            } else {
-                                if (isChecked) BorderStroke(1.dp, doneAccent.copy(alpha = 0.45f))
-                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            border = when {
+                                isPriorityHighlighted -> BorderStroke(2.5.dp, priorityHighlightColor)
+                                isAppInDarkTheme() && isChecked -> BorderStroke(1.dp, doneAccent.copy(alpha = 0.7f))
+                                isAppInDarkTheme() -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                isChecked -> BorderStroke(1.dp, doneAccent.copy(alpha = 0.45f))
+                                else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isChecked) {
-                                    doneAccent.copy(alpha = if (isAppInDarkTheme()) 0.2f else 0.08f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isAppInDarkTheme()) 0.35f else 0.5f)
+                                containerColor = when {
+                                    isPriorityHighlighted -> priorityHighlightColor.copy(
+                                        alpha = if (isAppInDarkTheme()) 0.16f else 0.08f
+                                    )
+                                    isChecked -> doneAccent.copy(alpha = if (isAppInDarkTheme()) 0.2f else 0.08f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(
+                                        alpha = if (isAppInDarkTheme()) 0.35f else 0.5f
+                                    )
                                 }
                             ),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -236,12 +243,30 @@ fun DynamicToggleSection(
                                                 )
                                             }
                                         }
-                                        Text(
-                                            text = if (isChecked) "Completed today" else "Not completed",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontSize = 11.sp,
-                                            color = if (isChecked) doneAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = if (isChecked) "Completed today" else "Not completed",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontSize = 11.sp,
+                                                color = if (isChecked) doneAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isPriorityHighlighted) {
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Priority",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = priorityHighlightColor,
+                                                    modifier = Modifier
+                                                        .background(
+                                                            color = priorityHighlightColor.copy(alpha = 0.14f),
+                                                            shape = RoundedCornerShape(6.dp)
+                                                        )
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                        .testTag("priority_highlight_badge_${item.id}")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 

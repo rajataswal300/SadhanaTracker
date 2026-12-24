@@ -30,7 +30,9 @@ fun DailyTodoTabScreen(
     selectedDateKey: String,
     activeSessions: List<ActivitySession>,
     checklistEntries: List<ChecklistEntry>,
-    onOpenAccountSheet: (() -> Unit)? = null
+    onOpenAccountSheet: (() -> Unit)? = null,
+    onTriggerPriorityAction: (() -> Unit)? = null,
+    highlightedTodoItemId: Long? = null
 ) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val consolidatedReport by viewModel.consolidatedReport.collectAsStateWithLifecycle()
@@ -53,6 +55,7 @@ fun DailyTodoTabScreen(
         isTrendsExpanded = isTrendsExpanded,
         onCycleAlignment = { viewModel.cycleSubScreenAlignment(SubScreenKey.DAILY_TODO) },
         screenTestTag = "daily_todo_tab_screen",
+        onTriggerPriorityAction = onTriggerPriorityAction,
         scrollState = scrollState
     ) {
             DailyContextHeader(
@@ -69,11 +72,24 @@ fun DailyTodoTabScreen(
                 showDateSelector = false
             )
 
+            val effectiveHighlightedId = remember(highlightedTodoItemId, checklistEntries) {
+                if (highlightedTodoItemId == null) {
+                    null
+                } else {
+                    val stillPending = checklistEntries.any {
+                        it.item.id == highlightedTodoItemId && !it.isCompleted
+                    }
+                    if (stillPending) highlightedTodoItemId
+                    else viewModel.resolveTopPendingTodoItemId(checklistEntries)
+                }
+            }
+
             DynamicToggleSection(
                 toggleEntries = checklistEntries,
                 onToggleItem = { itemId, isCompleted ->
                     viewModel.toggleChecklistItem(itemId, isCompleted)
                 },
+                highlightedItemId = effectiveHighlightedId,
                 onAddItem = { title -> viewModel.addChecklistItem(title) },
                 onEditTitle = { itemId, newTitle ->
                     viewModel.updateChecklistItemTitle(itemId, newTitle)
